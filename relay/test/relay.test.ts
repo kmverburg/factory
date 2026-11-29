@@ -270,6 +270,53 @@ describe("Agent Ready", () => {
   });
 });
 
+describe("New app tickets", () => {
+  const withFactory = async (fn: () => Promise<void>) => {
+    const before = env.PROJECT_REPOS;
+    env.PROJECT_REPOS = { ...before, Factory: "factory" };
+    try { await fn(); } finally { env.PROJECT_REPOS = before; }
+  };
+  const newApp = (overrides: Record<string, unknown> = {}) =>
+    makeIssue({ project: { name: "Factory" }, labels: { nodes: [{ name: "New app" }] }, ...overrides });
+
+  it("starts the new app workflow in the factory repo instead of a build", () => withFactory(async () => {
+    issue = newApp();
+    await send(stateChange());
+    expect(githubCalls()).toHaveLength(1);
+    expect(githubCalls()[0].url).toBe("https://api.github.com/repos/acme/factory/dispatches");
+    expect(githubCalls()[0].body.event_type).toBe("factory-new-app");
+    expect(githubCalls()[0].body.client_payload).toMatchObject({ identifier: "KOE-1", title: "Do a thing", description: "Details" });
+    expect(stateUpdates()).toEqual(["s-working"]);
+    expect(comments()[0]).toContain("New app");
+  }));
+
+  it("matches the label case-insensitively", () => withFactory(async () => {
+    issue = newApp({ labels: { nodes: [{ name: "new APP" }] } });
+    await send(stateChange());
+    expect(githubCalls()[0].body.event_type).toBe("factory-new-app");
+  }));
+
+  it("builds a Factory ticket without the label as usual", () => withFactory(async () => {
+    issue = newApp({ labels: { nodes: [{ name: "Idea" }] } });
+    await send(stateChange());
+    expect(githubCalls()[0].body.event_type).toBe("factory-build");
+  }));
+
+  it("ignores the label on tickets of other projects", async () => {
+    issue = newApp({ project: { name: "Backpack" } });
+    await send(stateChange());
+    expect(githubCalls()[0].body.event_type).toBe("factory-build");
+    expect(githubCalls()[0].url).toContain("acme/backpack");
+  });
+
+  it("sends the ticket to Needs Human when the dispatch fails", () => withFactory(async () => {
+    issue = newApp();
+    githubStatus = 404;
+    await send(stateChange());
+    expect(stateUpdates()).toEqual(["s-human"]);
+  }));
+});
+
 const labelAdds = () =>
   linearCalls().filter((c) => c.body.query.includes("AddOrigin")).map((c) => c.body.variables);
 
