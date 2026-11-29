@@ -8,8 +8,10 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/factory/agents/lib"
 cp "$here/../lib/linear.sh" "$tmp/factory/agents/lib/linear.sh"
 # Fake gh: PR_JSON for pr view, CHECKS_JSON for pr checks, MERGE_FAILS=1 makes the plain merge fail.
+cp "$here/../lib/gh-guard.sh" "$tmp/gh-guard.sh"
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
+source "$(dirname "$0")/../gh-guard.sh"
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "pr view") cat "$PR_JSON" ;;
@@ -33,10 +35,11 @@ chmod +x "$tmp/bin/curl"
 run() {
   printf '%s' "$1" > "$tmp/pr.json"; printf '%s' "$2" > "$tmp/checks.json"; : > "$tmp/gh.log"; : > "$tmp/linear.log"
   # shellcheck disable=SC2086
-  env $3 PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" PR_JSON="$tmp/pr.json" CHECKS_JSON="$tmp/checks.json" LINEAR_LOG="$tmp/linear.log" \
+  # Runs outside any git repo, with GH_REPO as the workflow sets it (the guard needs one of the two).
+  (cd "$tmp" && env GH_REPO=o/r $3 PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" PR_JSON="$tmp/pr.json" CHECKS_JSON="$tmp/checks.json" LINEAR_LOG="$tmp/linear.log" \
     FACTORY_DIR="$tmp/factory" LINEAR_API_KEY=k GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=1 \
     PR_NUMBER=7 IDENTIFIER=KV-45 CHECK_WAIT_SECONDS=0 CHECK_POLL_SECONDS=0 \
-    bash "$here/approve.sh" >/dev/null
+    bash "$here/approve.sh" >/dev/null)
   tail -n1 "$tmp/linear.log"
 }
 built='[{"name":"agent-built"}]'
@@ -67,4 +70,13 @@ case "$(run "$(pr)" '[]' MERGE_FAILS=1)" in *"auto-merge is on"*) r=ok ;; *) r=n
 check "falls back to auto-merge" ok "$r"
 case "$(run "$(pr)" '[]' "MERGE_FAILS=1 AUTO_FAILS=1")" in *"Couldn't merge"*"not mergeable"*) r=ok ;; *) r=no ;; esac
 check "reports why a merge failed" ok "$r"
+
+# The guard itself: without GH_REPO and outside a git repo the stub fails, so approve.sh reports GitHub's error.
+case "$(run "$(pr)" '[]' "GH_REPO=")" in *"Couldn't approve"*"not a git repository"*) r=ok ;; *) r=no ;; esac
+check "a gh call without a repo fails the stub" ok "$r"
+conflict=$(pr | sed 's/}$/,"mergeable":"CONFLICTING"}/')
+case "$(run "$conflict" '[]')" in *"PR #7 has a conflict with main; it'll be resolved first"*) r=ok ;; *) r=no ;; esac
+check "a conflicting PR says so" ok "$r"
+check "  turns on auto-merge" 1 "$(grep -c 'pr merge 7 --auto --squash --delete-branch' "$tmp/gh.log" || true)"
+check "  and never merges directly" 0 "$(merged)"
 exit $fail
