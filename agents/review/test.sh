@@ -57,4 +57,38 @@ run g src/app.ts "$approve" >/dev/null
 check "no preview: says it wasn't available" 1 "$(grep -c 'Preview:\*\* not available' "$tmp/comment.md" || true)"
 run h src/app.ts "${withprev/https:\/\/pr-1.example.dev/javascript:alert(1)}" >/dev/null
 check "non-https preview URL is dropped" 1 "$(grep -c 'Preview:\*\* not available' "$tmp/comment.md" || true)"
+
+# gather.sh (KV-101): the ticket moves to In Review when the review starts, except for escalated PRs.
+gfd="$tmp/gfactory"; mkdir -p "$gfd/agents/lib"
+cat > "$gfd/agents/lib/linear.sh" <<'STUB'
+linear_issue() { echo '{"data":{"issue":{"id":"u","identifier":"KV-1","title":"t","description":"d","labels":{"nodes":[]},"team":{"id":"t1"}}}}'; }
+linear_open_follow_ups() { :; }
+linear_set_state() { echo "linear_set_state $*" >> "$LINEAR_LOG"; }
+STUB
+cat > "$gfd/agents/lib/checks.sh" <<'STUB'
+checks_wait() { :; }
+checks_collect_failed() { :; }
+STUB
+cat > "$tmp/bin/git" <<'GIT'
+#!/usr/bin/env bash
+exit 0
+GIT
+cat > "$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  *"--json title"*) echo "{\"headRefName\":\"kv-1-x\",\"baseRefName\":\"main\",\"labels\":$GATHER_LABELS,\"author\":{\"login\":\"a\"}}" ;;
+  *"--json mergeable"*) echo '{"mergeable":"MERGEABLE"}' ;;
+  *) echo '{"comments":[],"labels":[]}' ;;
+esac
+GH
+chmod +x "$tmp/bin/gh" "$tmp/bin/git"
+gather() { # $1 = name, $2 = PR labels JSON. Prints the Linear calls.
+  local w="$tmp/gather-$1"; mkdir -p "$w"; : > "$tmp/linear.log"; : > "$tmp/gather-out"
+  (cd "$w" && PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" LINEAR_LOG="$tmp/linear.log" GATHER_LABELS="$2" FACTORY_DIR="$gfd" RUNNER_TEMP="$tmp" \
+    GITHUB_OUTPUT="$tmp/gather-out" PR_NUMBER=1 FOLLOW_UP_LABEL=follow-up MERGEABLE_TRIES=1 bash "$root/agents/review/gather.sh" >"$tmp/gather-log" 2>&1) || true
+  cat "$tmp/linear.log"
+}
+check "review start: ticket moves to In Review" "linear_set_state KV-1 In Review" "$(gather g1 '[{"name":"agent-built"}]')"
+check "review start: escalated PR stays in Needs Human" "" "$(gather g2 '[{"name":"agent-built"},{"name":"needs-human"}]')"
 exit $fail
