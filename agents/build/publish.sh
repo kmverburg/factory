@@ -117,15 +117,21 @@ if [ "$EVENT_TYPE" = "factory-build" ]; then
 else
   git push origin "$BRANCH"
   pr_number="$PR_NUMBER"
-  # GitHub must agree that the conflict is gone (it needs a moment to work it out after a push).
+  # GitHub must agree that the conflict is gone. It needs a moment after a push, and its answer only counts
+  # when it is for the commit just pushed (headRefOid); right after a push it can still be the old one.
   if [ "$FIX_CONFLICT" = "true" ]; then
+    pushed=$(git rev-parse HEAD)
     mergeable=UNKNOWN
+    head_oid=
     for _ in $(seq 1 "${MERGEABLE_TRIES:-12}"); do
-      mergeable=$(gh pr view "$PR_NUMBER" --json mergeable -q .mergeable 2>/dev/null || echo UNKNOWN)
-      [ "$mergeable" != "UNKNOWN" ] && break
+      answer=$(gh pr view "$PR_NUMBER" --json mergeable,headRefOid -q '[.mergeable, .headRefOid] | @tsv' 2>/dev/null || true)
+      mergeable=$(printf '%s' "$answer" | cut -f1)
+      head_oid=$(printf '%s' "$answer" | cut -f2)
+      # Keep asking while the answer is for another commit, is UNKNOWN, or says CONFLICTING (it can briefly stay stale).
+      if [ "$head_oid" = "$pushed" ] && [ -n "$mergeable" ] && [ "$mergeable" != "UNKNOWN" ] && [ "$mergeable" != "CONFLICTING" ]; then break; fi
       sleep "${MERGEABLE_WAIT:-5}"
     done
-    if [ "$mergeable" = "CONFLICTING" ]; then
+    if [ "$mergeable" = "CONFLICTING" ] && [ "$head_oid" = "$pushed" ]; then
       conflict_round_failed "the merge was pushed, but GitHub still reports a conflict with \`$BASE_BRANCH\`."
       exit 0
     fi

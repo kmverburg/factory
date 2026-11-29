@@ -32,7 +32,13 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
 case "$*" in
-  *"--json mergeable"*) echo "${MERGEABLE:-MERGEABLE}" ;;
+  *"--json mergeable"*)
+    # Answers from $MERGE_SEQ (one "state head" per line, head "old" or "new"; the last line repeats), else MERGEABLE for the pushed commit.
+    seq_file="$GH_LOG.seq"; [ -f "$seq_file" ] || printf '%s\n' "${MERGE_SEQ:-${MERGEABLE:-MERGEABLE} new}" > "$seq_file"
+    read -r state which < "$seq_file"
+    [ "$(wc -l < "$seq_file")" -gt 1 ] && sed -i 1d "$seq_file"
+    if [ "$which" = old ]; then oid=0000000; else oid=$(git rev-parse HEAD); fi
+    printf '%s\t%s\n' "$state" "$oid" ;;
   *"--json labels"*) echo "${PR_NEEDS_HUMAN:-false}" ;;
   "pr view"*) echo 7 ;;
 esac
@@ -179,5 +185,12 @@ check "build conflict round, merged: pushed" 1 "$(count 'git push origin factory
 check "build conflict round, merged: ticket back to In Review" 1 "$(count 'linear_set_state KV-1 In Review' "$tmp/bg.linear")"
 check "build conflict round, merged, escalated PR: back to Needs Human" 1 "$(build bh "$side; git merge -q --no-edit side" "${cr[@]}" PR_NEEDS_HUMAN=true >/dev/null; count 'linear_set_state KV-1 Needs Human' "$tmp/bh.linear")"
 check "build conflict round, GitHub still conflicts: failed" 1 "$(build bk "$side; git merge -q --no-edit side" "${cr[@]}" MERGEABLE=CONFLICTING >/dev/null; count 'still reports a conflict' "$tmp/bk.gh")"
+check "build conflict round, GitHub still conflicts: asked again several times" 1 "$([ "$(count '--json mergeable' "$tmp/bk.gh")" -gt 3 ] && echo 1 || echo 0)"
+seqa=$'CONFLICTING new\nCONFLICTING old\nMERGEABLE new'
+check "build conflict round, outdated CONFLICTING then MERGEABLE: succeeds" 1 "$(build bo "$side; git merge -q --no-edit side" "${cr[@]}" MERGE_SEQ="$seqa" >/dev/null; count 'linear_set_state KV-1 In Review' "$tmp/bo.linear")"
+check "build conflict round, outdated CONFLICTING then MERGEABLE: not reported failed" 0 "$(count 'still reports a conflict' "$tmp/bo.gh")"
+seqb=$'MERGEABLE old\nMERGEABLE old\nMERGEABLE new'
+check "build conflict round, old head commit first: keeps waiting" 1 "$(build bw "$side; git merge -q --no-edit side" "${cr[@]}" MERGE_SEQ="$seqb" >/dev/null; count 'linear_set_state KV-1 In Review' "$tmp/bw.linear")"
+check "build conflict round, old head commit first: asked 3 times" 3 "$(count '--json mergeable' "$tmp/bw.gh")"
 check "build conflict round, GitHub still conflicts: no pr_number output" 0 "$(count 'pr_number=' "$tmp/bk.output")"
 exit $fail
