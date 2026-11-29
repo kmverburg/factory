@@ -62,5 +62,11 @@
        "where": [{"key": "changed", "operation": "eq", "value": false}],
        "text_field": "text", "min_count": 3}
     ]
+  },
+  {
+    "project": "Foreman",
+    "repo": "foreman",
+    "worker": "foreman",
+    "cloudflare": {"required_check": "check"}
   }
 ]

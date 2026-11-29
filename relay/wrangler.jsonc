@@ -25,7 +25,8 @@
     "PROJECT_REPOS": {
       "Factory": "factory",
       "Backpack": "backpack",
-      "Feast": "feast"
+      "Feast": "feast",
+      "Foreman": "foreman"
     }
   },
 
