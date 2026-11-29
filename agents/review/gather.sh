@@ -35,6 +35,11 @@ else
 fi
 [ "$is_follow_up" = "true" ] && touch .factory-review/no-follow-ups
 echo "identifier=$identifier" >> "$GITHUB_OUTPUT"
+# KV-101: while the review runs, the ticket is In Review (Linear's GitHub automation would say In Progress).
+# An escalated PR (needs-human) stays in Needs Human; the helper never moves Done, Canceled or Blocked tickets.
+if [ -n "$identifier" ] && [ "$(jq -r '[.labels[].name] | index("needs-human") != null' .factory-review/pr.json)" != "true" ]; then
+  linear_set_state "$identifier" "In Review"
+fi
 echo "is_follow_up=$is_follow_up" >> "$GITHUB_OUTPUT"
 
 # Other CI checks (not the factory's own jobs): wait for them, then save what failed.
