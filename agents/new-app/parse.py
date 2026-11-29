@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Reads a New app ticket's description and prints JSON: {name, domain, summary, details, secrets, problems}.
+"""Reads a New app ticket's description and prints JSON: {name, domain, summary, details, secrets, visibility, problems}.
 Fields are lines like "Name: notes", "Domain: notes.example.com", "What it should do: ..." (may continue on the next
-lines until the next field) and "Secrets: OPENAI_API_KEY, OTHER_KEY". The text is untrusted: nothing is run or
+lines until the next field) "Secrets: OPENAI_API_KEY, OTHER_KEY" and "Visibility: private" (default public). The text is untrusted: nothing is run or
 fetched, values are checked against strict patterns. Usage: parse.py < description"""
 import json, re, sys
 
@@ -10,6 +10,7 @@ KEYS = {
     "domain": "domain", "hostname": "domain",
     "what it should do": "what", "description": "what", "what": "what",
     "secrets": "secrets", "runtime secrets": "secrets", "app secrets": "secrets",
+    "visibility": "visibility", "repo visibility": "visibility",
 }
 
 def clean(line):
@@ -49,4 +50,8 @@ summary = re.sub(r"[\"\\<>&{}\x00-\x1f]", "", first)[:100].strip() or ""
 secrets = []
 for s in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", " ".join(fields.get("secrets", []))):
     if s not in secrets and s not in ("NONE", "OPTIONAL", "N", "A"): secrets.append(s)
-print(json.dumps({"name": name, "domain": domain, "summary": summary, "details": what, "secrets": secrets, "problems": problems}))
+visibility = (fields.get("visibility") or [""])[0].strip().lower() or "public"
+if visibility not in ("public", "private"):
+    problems.append("Visibility: `public` (the default) or `private`.")
+    visibility = "public"
+print(json.dumps({"name": name, "domain": domain, "summary": summary, "details": what, "secrets": secrets, "visibility": visibility, "problems": problems}))
