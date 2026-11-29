@@ -1,0 +1,5 @@
+[
+  {"type": "system", "subtype": "init", "model": "claude-sonnet-4-5"},
+  {"type": "result", "subtype": "success", "is_error": false, "duration_ms": 5000, "num_turns": 3, "result": "ok", "total_cost_usd": 0,
+   "usage": {"input_tokens": 1000000, "output_tokens": 100000, "cache_read_input_tokens": 2000000, "cache_creation_input_tokens": 400000}}
+]

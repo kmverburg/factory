@@ -33,6 +33,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      actions: read # reads the usage artifacts (merged.sh)
     env:
       FACTORY_REPO: ${{ github.repository_owner }}/factory
       HAS_APP: ${{ secrets.FACTORY_APP_ID != '' }}
@@ -67,3 +68,12 @@ jobs:
         run: |
           git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
           bash "$FACTORY_DIR/agents/update/update.sh"
+
+      # A merged agent PR: its ticket gets one comment with what its Claude runs used (docs/usage.md). Never fails the run.
+      - name: Report usage of merged tickets
+        if: always() && inputs.pr_number == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+        run: bash "$FACTORY_DIR/agents/usage/merged.sh"

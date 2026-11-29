@@ -33,10 +33,33 @@ jobs:
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code
 
+      # For the usage section: reads the usage artifacts of the factory repo and every app repo (as in scout.yml).
+      - name: Factory app token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
       # report.sh removes LINEAR_API_KEY from the environment of the claude process it starts.
       - name: Run the weekly report
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # Optional: usage records are also sent to Foreman when both are set (docs/usage.md).
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
         run: bash agents/report/report.sh
+
+      # Claude usage of this run (docs/usage.md), kept as a run artifact.
+      - name: Keep usage records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage-report
+          path: ${{ runner.temp }}/factory-usage
+          if-no-files-found: ignore

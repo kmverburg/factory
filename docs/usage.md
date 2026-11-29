@@ -1,0 +1,63 @@
+# Claude usage
+
+The factory records what each Claude run used, so you can see what is expensive and what is wasted. The numbers also
+feed Foreman (KV-92) once it exists.
+
+## What is recorded
+
+After every Claude step: the builder (new builds, fix rounds, conflict rounds), the reviewer, the log scout (each
+Claude call), the issue writer and the weekly report's suggestions. One record per run or call:
+
+| Field | Meaning |
+|---|---|
+| `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` | From Claude's run summary |
+| `turns`, `duration_ms`, `model` | From the run summary (the model with the most tokens) |
+| `cost_usd`, `cost_source` | Claude's own cost (`claude`). Under a subscription login Claude may leave it at 0: then it is calculated from the tokens with `agents/usage/prices.json` (`price table`) |
+| `ticket`, `agent`, `repo`, `run_url`, `run_id`, `time` | Tags (`agent`: `build`, `review`, `scout`, `issue-writer`, `report`; the scout and report have no ticket) |
+| `outcome` | Builder: `PR opened`, `fix pushed`, `fix round with no changes` (a fix round that pushed nothing: it changed nothing or asked a question), `no PR (needs human)`, `failed`. Reviewer: `approved`, `fix requested`, `escalated`, `no verdict`, `failed`. Scout, issue writer, report: `ok` or `failed` |
+
+Costs are **API-equivalent estimates**: the factory runs on a subscription, so nothing is billed per token. Prices live
+in one file, `agents/usage/prices.json`; the first entry whose `match` is part of the model name wins.
+
+## Where it is stored
+
+Each run writes `records.json` (a JSON array) to `$RUNNER_TEMP/factory-usage` and uploads it as the run's artifact
+`factory-usage-<agent>` (kept by GitHub for up to 90 days). Nothing else is stored. Recording never fails or slows down a
+run: `agents/usage/lib.sh` turns every problem into a warning.
+
+- Builder and reviewer: `agents/usage/record.sh` reads the action's `claude-execution-output.json`.
+- Scout, issue writer and report: `usage_run` in `agents/usage/lib.sh` runs `claude -p --output-format json`, records
+  the usage and prints the answer text as before.
+
+## Where it is shown
+
+- **Ticket comment:** when an agent PR is merged, `agents/usage/merged.sh` (a step of `update.yml`, run on every push to
+  the base branch) comments on the ticket: runs per agent, tokens, estimated cost. The merged PR gets the label
+  `usage-reported`, so it happens once. Runs from before this feature have no records, so such tickets get no comment.
+- **Weekly report:** the "Claude usage" section (`agents/usage/report.jq`, `render.jq`): totals against last week, per
+  agent and per app, the five most expensive tickets, and what went to rounds that changed nothing. It reads the
+  artifacts of the factory repo and every repo in `agents/scout/apps.json` (needs the factory app token).
+
+## Foreman
+
+When the settings `FOREMAN_URL` and `FOREMAN_INGEST_SECRET` are present (repo or org secrets), every record is also sent
+with `POST <FOREMAN_URL>/api/usage` and the secret as a bearer token. Without them this is skipped silently; a failed send
+is a warning. To send the history once (about the last 90 days of artifacts):
+
+```
+FOREMAN_URL=… FOREMAN_INGEST_SECRET=… GH_TOKEN=… bash agents/usage/backfill.sh [owner/repo …]
+```
+
+Without repos it reads the factory repo (`GITHUB_REPOSITORY`) and every repo in `agents/scout/apps.json`.
+`GH_TOKEN` needs `actions: read` on them.
+
+## Can Claude report the plan's usage (5-hour and weekly percentages)?
+
+Not found to work from a workflow. `claude -p "/usage"` (Claude Code 2.1.332, headless) only prints this session's
+estimated cost, durations and token counts, the same numbers the run summary has; no limit percentages. Settings → Usage
+shows those percentages in the interactive app only, and the run summary has no field for them. So the factory records
+no plan percentages. The only plan signal in a run is the usage limit message when a limit is hit, see
+[usage limits](usage-limits.md). This was checked without a subscription login, so a login might add more: if
+`/usage` ever prints percentages in a workflow, add them to `extract.jq`.
+
+Tests: `bash agents/usage/test.sh`.

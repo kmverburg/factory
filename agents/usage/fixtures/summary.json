@@ -1,0 +1,8 @@
+[
+  {"type": "system", "subtype": "init", "model": "claude-opus-4-1"},
+  {"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}},
+  {"type": "result", "subtype": "success", "is_error": false, "duration_ms": 125000, "num_turns": 12, "result": "done",
+   "total_cost_usd": 1.2345678,
+   "usage": {"input_tokens": 1000, "output_tokens": 2000, "cache_read_input_tokens": 300000, "cache_creation_input_tokens": 40000},
+   "modelUsage": {"claude-opus-4-1": {"inputTokens": 1000, "outputTokens": 2000, "cacheReadInputTokens": 300000, "cacheCreationInputTokens": 40000, "costUSD": 1.2345678}}}
+]
