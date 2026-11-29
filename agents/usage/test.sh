@@ -161,4 +161,52 @@ check "merged: none for the reported PR" 0 "$(grep -c 'KV-7' "$LINEAR_LOG")"
 check "merged: PR labelled usage-reported" 1 "$(grep -c 'pr edit 9 --add-label usage-reported' "$GH_LOG")"
 : > "$LINEAR_LOG"; env -u LINEAR_API_KEY bash "$tmp/f/agents/usage/merged.sh" >/dev/null
 check "merged: without a Linear key nothing is posted" 0 "$(wc -l < "$LINEAR_LOG" | tr -d ' ')"
+
+# 10. The backfill: batching, dry run, repeating, a failing send, a repo without artifacts (gh and curl faked)
+cat > "$tmp/bin/curl" <<'C'
+#!/usr/bin/env bash
+out=/dev/null; body=""
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; --data-binary) body=$2; shift ;; esac; shift; done
+cat > /dev/null
+printf '%s\n' "$body" >> "$CURL_BODIES"
+[ "$out" = /dev/null ] || printf '{"ok":true,"received":%s}' "$(jq length <<<"$body")" > "$out"
+printf '%s' "${CURL_CODE:-200}"
+C
+chmod +x "$tmp/bin/curl"
+export CURL_BODIES="$tmp/bodies"; : > "$CURL_BODIES"
+cat > "$tmp/bin/gh" <<'G'
+#!/usr/bin/env bash
+case "$*" in
+  "api --paginate repos/o/app/actions/artifacts"*) printf '1\t2026-11-28T10:00:00Z\n' ;;
+  "api repos/o/app/actions/artifacts/1/zip") cat "$ZIP" ;;
+esac
+G
+chmod +x "$tmp/bin/gh"
+# 25 records, distinct runs
+(cd "$tmp/z" && jq -nc '[range(25) | {run_url: "https://github.com/o/app/actions/runs/\(.)", run_id: "\(.)", agent: "build", time: "2026-11-28T10:00:00Z", ticket: "KV-1", cost_usd: 1, output_tokens: .}]' > records.json && rm -f ../a.zip && zip -q ../a.zip records.json)
+bf() { env GITHUB_REPOSITORY=o/factory FOREMAN_URL=https://foreman.test FOREMAN_INGEST_SECRET=s3cret bash "$here/backfill.sh" "$@"; }
+out=$(DRY_RUN=true env -u FOREMAN_URL -u FOREMAN_INGEST_SECRET GITHUB_REPOSITORY=o/factory USAGE_DAYS=36500 bash "$here/backfill.sh" o/app o/none)
+check "dry run: counts the records" 1 "$(grep -c 'would send 25 usage record(s) to Foreman in 1 request(s)' <<<"$out")"
+check "dry run: sends nothing" 0 "$(wc -l < "$CURL_BODIES" | tr -d ' ')"
+check "no artifacts: the repo shows 0 records" 1 "$(grep -c '^o/none: 0 usage record' <<<"$out")"
+out=$(USAGE_DAYS=36500 USAGE_BATCH_RECORDS=10 bf o/app o/none); rc=$?
+check "batching by record count: exit code" 0 "$rc"
+check "batching by record count: 3 requests" 3 "$(wc -l < "$CURL_BODIES" | tr -d ' ')"
+check "batching by record count: sizes" "10 10 5" "$(jq -r length "$CURL_BODIES" | tr '\n' ' ' | sed 's/ $//')"
+check "batching: the summary" 1 "$(grep -c 'Sent 25 usage record' <<<"$out")"
+: > "$CURL_BODIES"; USAGE_DAYS=36500 USAGE_BATCH_BYTES=1000 bf o/app >/dev/null
+check "batching by size: each body within the limit" 0 "$(awk '{ if (length($0) > 1000) n++ } END { print n + 0 }' "$CURL_BODIES")"
+check "batching by size: more than one request" 1 "$([ "$(wc -l < "$CURL_BODIES")" -gt 1 ] && echo 1 || echo 0)"
+check "batching by size: every record sent once" 25 "$(jq -s 'map(length) | add' "$CURL_BODIES")"
+: > "$CURL_BODIES"; USAGE_DAYS=36500 bf o/app >/dev/null; first=$(cat "$CURL_BODIES"); : > "$CURL_BODIES"; USAGE_DAYS=36500 bf o/app >/dev/null
+check "repeated run: the same records again" "$first" "$(cat "$CURL_BODIES")"
+: > "$CURL_BODIES"; out=$(USAGE_DAYS=36500 CURL_CODE=403 bf o/app); rc=$?
+check "failing send: the run fails" 1 "$rc"
+check "failing send: the status is shown" 1 "$(grep -c 'Foreman answered HTTP 403' <<<"$out")"
+check "failing send: stops after the first batch" 1 "$(wc -l < "$CURL_BODIES" | tr -d ' ')"
+out=$(USAGE_DAYS=36500 CURL_CODE=302 bf o/app); check "redirect is an error too" 1 "$(grep -c 'HTTP 302' <<<"$out")"
+out=$(env -u FOREMAN_URL GITHUB_REPOSITORY=o/factory bash "$here/backfill.sh" o/app); rc=$?
+check "no Foreman settings: fails without a dry run" 1 "$rc"
+out=$(bf 'bad repo!'); rc=$?; check "bad repo name is refused" 1 "$rc"
+out=$(USAGE_DAYS=36500 bf o/none); rc=$?; check "only a repo without artifacts: ok, nothing sent" "0 No usage records to send." "$rc $(grep -c . <<<"$out" >/dev/null; grep 'No usage records' <<<"$out")"
 exit $fail

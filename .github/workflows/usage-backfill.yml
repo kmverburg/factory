@@ -1,0 +1,56 @@
+# Sends the Claude usage records still stored as run artifacts (up to 90 days) to Foreman (agents/usage/backfill.sh,
+# docs/usage.md). Started by hand; safe to run again (Foreman keeps one row per run and agent).
+name: Usage backfill
+
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Repositories (space separated, name or owner/name). Empty: the factory and every app repo"
+        type: string
+        default: ""
+      days:
+        description: "How many days back to read artifacts (GitHub keeps them up to 90)"
+        type: string
+        default: "90"
+      dry_run:
+        description: "Only print how many records would be sent"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usage-backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Factory app token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Send the usage records to Foreman
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          USAGE_DAYS: ${{ inputs.days }}
+          REPOS: ${{ inputs.repos }}
+        run: |
+          # shellcheck disable=SC2086 # REPOS is a space separated list; backfill.sh validates every name
+          set -f
+          bash agents/usage/backfill.sh $REPOS
