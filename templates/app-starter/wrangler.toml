@@ -1,0 +1,40 @@
+name = "{{APP_NAME}}"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+# Only reachable via the app's own domain, so Cloudflare Access always applies.
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "{{APP_DOMAIN}}", custom_domain = true }]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Storage. No `id`: wrangler creates the namespace on the first deploy and remembers it.
+[[kv_namespaces]]
+binding = "DATA"
+
+# Workers Logs.
+[observability]
+enabled = true
+
+# Cloudflare Access: the Worker checks the login token on every /api route against these two values.
+# Both come from the Access application for this domain (Zero Trust > Access > Applications). Until they
+# are filled in, every /api route answers 503 (it fails closed). Never set ACCESS_JWKS here: it is for tests only.
+[vars]
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+
+# PR previews (`wrangler preview`, see CLAUDE.md "Previews"). Own storage: the preview never gets the
+# production namespace, so a preview can't read or change real data. Keep this block identical to the
+# top-level one except for the storage and APP_ENV.
+[previews.vars]
+ACCESS_TEAM_DOMAIN = ""
+ACCESS_AUD = ""
+APP_ENV = "preview"
+
+[[previews.kv_namespaces]]
+binding = "DATA"
+
+[previews.observability]
+enabled = true

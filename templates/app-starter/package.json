@@ -1,0 +1,14 @@
+{
+  "name": "{{APP_NAME}}",
+  "description": "{{APP_DESCRIPTION}}",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "check": "node --check src/worker.js && node --check src/access.js",
+    "dev": "node scripts/dev.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "wrangler": "^4"
+  }
+}

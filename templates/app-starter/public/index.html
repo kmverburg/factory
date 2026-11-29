@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{APP_NAME}}</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+  header p { margin: 0; color: #555; }
+  form { display: flex; gap: .5rem; margin: 1.5rem 0; }
+  input { flex: 1; padding: .5rem; font: inherit; }
+  button { padding: .5rem .8rem; font: inherit; cursor: pointer; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; justify-content: space-between; align-items: center; padding: .4rem 0; border-bottom: 1px solid #ddd; }
+  #err { color: #b00020; min-height: 1.5rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{APP_NAME}}</h1>
+  <p>{{APP_DESCRIPTION}}</p>
+  <p id="who"></p>
+</header>
+<form id="add">
+  <input id="text" aria-label="New item" placeholder="Add an item" maxlength="200" required>
+  <button type="submit">Add</button>
+</form>
+<p id="err" role="alert"></p>
+<ul id="list"></ul>
+<script>
+const APP_VERSION = '1';
+// Browser errors go to /api/log (the Worker logs them as errors with source "client"). Only message, stack,
+// page path and app version are sent, never user data. Max 5 per page load.
+let reports = 0;
+const report = (e) => {
+  if (reports >= 5) return; reports++;
+  try {
+    const m = (e && e.message) || e;
+    fetch('/api/log', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: String(m).slice(0, 500), stack: String((e && e.stack) || '').slice(0, 2048), path: location.pathname, version: APP_VERSION }) }).catch(() => {});
+  } catch {}
+};
+addEventListener('error', (ev) => report(ev.error || ev.message));
+addEventListener('unhandledrejection', (ev) => report(ev.reason));
+
+const $ = (id) => document.getElementById(id);
+const fail = (e) => { $('err').textContent = 'Cannot reach the server'; report(e); };
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(path + ' answered ' + r.status);
+  return r.json();
+}
+async function load() {
+  try {
+    const [{ items }, me] = await Promise.all([api('/api/items'), api('/api/me')]);
+    $('err').textContent = '';
+    $('who').textContent = me.email ? 'Signed in as ' + me.email : '';
+    const ul = $('list'); ul.textContent = '';
+    for (const it of items) {
+      const li = document.createElement('li');
+      const span = document.createElement('span'); span.textContent = it.text; // textContent: user text is never HTML
+      const del = document.createElement('button'); del.textContent = 'Delete'; del.setAttribute('aria-label', 'Delete ' + it.text);
+      del.onclick = () => api('/api/items/' + it.id, { method: 'DELETE' }).then(load, fail);
+      li.append(span, del); ul.append(li);
+    }
+  } catch (e) { fail(e); }
+}
+$('add').onsubmit = (ev) => {
+  ev.preventDefault();
+  const text = $('text').value;
+  api('/api/items', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) })
+    .then(() => { $('text').value = ''; return load(); }, fail);
+};
+load();
+</script>
+</body>
+</html>
