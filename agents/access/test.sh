@@ -23,7 +23,11 @@ case "$url" in
   */access/apps/*) id=${url##*/access/apps/}; id=${id%%\?*}
     if [ "$method" = PUT ]; then jq -c --arg id "$id" --argjson d "$data" 'map(if .id == $id then $d else . end)' "$STATE/apps" > "$STATE/a.new" && mv "$STATE/a.new" "$STATE/apps"; fi
     ok "$(jq -c --arg id "$id" '.[] | select(.id == $id)' "$STATE/apps")" ;;
-  */access/apps*) ok "$(cat "$STATE/apps")" ;;
+  */access/apps*)
+    if [ "$method" = POST ]; then
+      [ -z "$FAIL_POST" ] || { trap - EXIT; printf '{"success":false,"errors":[{"message":"Authentication error"}]}\n403'; exit 0; }
+      jq -c --argjson d "$data" '. + [$d + {id: "a-pub", aud: "pubaud"}]' "$STATE/apps" > "$STATE/a.new" && mv "$STATE/a.new" "$STATE/apps"; ok '{"id":"a-pub"}'
+    else ok "$(cat "$STATE/apps")"; fi ;;
   *) echo '{}' ;;
 esac
 CU
@@ -71,5 +75,39 @@ run backpack
 check "existing policy: not created again" 0 "$(calls '^POST /accounts/acc/access/policies')"
 check "existing policy: Backpack's policy differs, so it stays" 0 "$(calls '^DELETE')"
 check "existing policy: its rules are untouched" "other@example.com" "$(jq -r '.[0].include[0].email.email' "$STATE/policies")"
+
+# Public routes (public-paths.json): a path-scoped Bypass application, created once, reused, dry-run writes nothing.
+echo '{"foreman": ["/api/usage"]}' > "$t/public.json"; export PUBLIC_PATHS_FILE="$t/public.json"
+pub() { bash "$here/public.sh" "$@" > "$t/out" 2>&1; echo $? > "$t/code"; }
+reset; pub --dry-run
+check "public dry run: exit ok" 0 "$(cat "$t/code")"
+check "public dry run: says it would create" 1 "$(grep -c 'dry run: foreman.example.com/api/usage: would create' "$t/out")"
+check "public dry run: writes nothing" 0 "$(grep -c '^\(POST\|PUT\|DELETE\)' "$LOG" || true)"
+reset; pub
+check "public: exit ok" 0 "$(cat "$t/code")"
+check "public: created for the domain plus the path" 1 "$(calls '^POST /accounts/acc/access/apps .*"domain":"foreman.example.com/api/usage"')"
+check "public: Bypass policy for everyone" 1 "$(calls '^POST /accounts/acc/access/apps .*"decision":"bypass".*"include":\[{"everyone":{}}\]')"
+check "public: self-hosted application" 1 "$(calls '^POST /accounts/acc/access/apps .*"type":"self_hosted"')"
+check "public: output says created" 1 "$(grep -c 'foreman.example.com/api/usage: created' "$t/out")"
+check "public: the login application is untouched" 0 "$(calls '^\(PUT\|DELETE\)')"
+: > "$LOG"; pub
+check "public again: reused, nothing created" 0 "$(calls '^POST')"
+check "public again: output says reused" 1 "$(grep -c 'foreman.example.com/api/usage: reused' "$t/out")"
+check "public again: dry run says it would reuse" 1 "$(bash "$here/public.sh" --dry-run 2>&1 | grep -c 'would reuse')"
+# The standard login policy is never attached to the path application: apply.sh finds the app's own application.
+: > "$LOG"; bash "$here/apply.sh" foreman > "$t/out" 2>&1
+check "apply after public: the login application is the one changed" 1 "$(calls "^PUT.*a-fm")"
+check "apply after public: the public application is not" 0 "$(calls "^PUT.*a-pub")"
+reset; FAIL_POST=1 pub
+check "public: a Cloudflare error fails the run with its real message" 1 "$(grep -c 'HTTP 403: Authentication error' "$t/out")"
+check "public: failure exit code" 1 "$(cat "$t/code")"
+check "public: the error names the permission" 1 "$(grep -c 'Access: Apps and Policies' "$t/out")"
+echo '{"nosuchapp": ["/x"]}' > "$t/public.json"; reset; pub
+check "public: an app without Access application is reported" 1 "$(grep -c 'nosuchapp: no Access application' "$t/out")"
+check "public: that fails the run" 1 "$(cat "$t/code")"
+# An existing application for the path without a Bypass policy is reported, not reused.
+echo '{"foreman": ["/api/usage"]}' > "$t/public.json"; reset
+jq -c '. + [{"id":"a-x","name":"x","domain":"foreman.example.com/api/usage","policies":[{"id":"p","decision":"allow"}]}]' "$STATE/apps" > "$STATE/a.new" && mv "$STATE/a.new" "$STATE/apps"; pub
+check "public: an application that does not bypass is an error" 1 "$(grep -c 'has no Bypass policy' "$t/out")"
 
 exit $fail

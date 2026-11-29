@@ -4,7 +4,7 @@
 # A failure that already has an open ticket updates that ticket; a ticket whose problem is gone gets a comment once.
 # Usage: health.sh [--dry-run]   (or DRY_RUN=1): prints the results and touches nothing in Linear.
 # Env: GH_TOKEN (factory app token), FACTORY_REPO ("owner/repo"), LINEAR_API_KEY, RELAY_URL, HEALTH_CHECK_SECRET,
-#      the secrets listed in checks.sh (CLAUDE_CODE_OAUTH_TOKEN, CLOUDFLARE_*, FACTORY_APP_*), APP_TOKEN_OUTCOME.
+#      FOREMAN_URL, FOREMAN_INGEST_SECRET, the secrets listed in checks.sh (CLAUDE_CODE_OAUTH_TOKEN, CLOUDFLARE_*, FACTORY_APP_*), APP_TOKEN_OUTCOME.
 # Optional: HEALTH_PROJECT (default "Factory"), WRANGLER_CONFIG, APPS_FILE, HEALTH_TODAY (YYYY-MM-DD), for tests.
 # Exits 1 only when the results could not be reported (Linear unreachable); failed checks themselves become tickets.
 set -eo pipefail
@@ -31,6 +31,8 @@ RESULTS="$TMP/results.jsonl"; : > "$RESULTS"
 run_checks() {
   check_secrets
   check_relay
+  check_foreman_settings
+  check_public_paths
   if [ -n "$GH_TOKEN" ]; then
     export INSTALLED_REPOS; INSTALLED_REPOS=$(gh api --paginate installation/repositories --jq '.repositories[].full_name' 2>/dev/null) || INSTALLED_REPOS=""
     local repo project worker

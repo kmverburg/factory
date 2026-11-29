@@ -306,6 +306,17 @@ FAKE_TOKEN_READ_FAIL=1 CLOUDFLARE_API_TOKEN=cfat_secretvalueWXYZ run
 check "account token: unreadable-permissions hint says Account" 1 "$(last_comment | grep -c 'give the token \*\*Account → API Tokens → Read\*\*')"
 check "account token: error hint says Account, not User" 1 "$(last_comment | grep -c 'Token used: account token .cfat_…WXYZ.\. Permission needed: Cloudflare token: Account → API Tokens → Read')"
 
+# Public routes (agents/access/public-paths.json): a path-scoped Bypass application next to the login one.
+echo '{"notes":["/api/hook"]}' > "$t/public.json"
+reset
+PUBLIC_PATHS_FILE="$t/public.json" run --dry-run
+check "public route: dry run says what it would make public" 1 "$(grep -cF 'would make `notes.example.com/api/hook` public' "$t/out.txt")"
+check "public route: dry run creates nothing in Cloudflare" 0 "$(grep -c '^POST https://api.cloudflare' "$CURL_LOG" || true)"
+reset
+PUBLIC_PATHS_FILE="$t/public.json" run
+check "public route: a Bypass application for the path is created" 1 "$(grep -c '^POST https://api.cloudflare.*access/apps.*"domain":"notes.example.com/api/hook".*"decision":"bypass".*"everyone":{}' "$CURL_LOG")"
+check "public route: reported in the comment" 1 "$(last_comment | grep -cF 'Public route `notes.example.com/api/hook`')"
+
 # The workflow file and the docs exist.
 grep -q 'factory-new-app' "$root/.github/workflows/new-app.yml" && echo "ok   workflow listens for factory-new-app" || { echo "FAIL workflow does not listen for factory-new-app"; fail=1; }
 [ -f "$root/docs/new-app.md" ] && echo "ok   docs/new-app.md exists" || { echo "FAIL docs/new-app.md missing"; fail=1; }

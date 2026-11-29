@@ -72,7 +72,7 @@ cf_ensure_policy() {
   fi
   POLICY_ID=$(jq -r --arg n "$ACCESS_POLICY_NAME" '[.result[]? | select(.name == $n)][0].id // empty' <<<"$CF_BODY" 2>/dev/null) || POLICY_ID=""
   if [ -n "$POLICY_ID" ]; then POLICY_NOTE="reused"; return 0; fi
-  src=$(jq -c --arg s "$ACCESS_POLICY_SOURCE" '[.[]? | select(((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase)))][0] // empty' <<<"$1" 2>/dev/null) || src=""
+  src=$(jq -c --arg s "$ACCESS_POLICY_SOURCE" '[.[]? | select(((.domain // "") | contains("/") | not) and (((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase))))][0] // empty' <<<"$1" 2>/dev/null) || src=""
   if [ -z "$src" ]; then POLICY_ERR="There is no reusable Access policy \"$ACCESS_POLICY_NAME\" yet, and no Access application matching \"$ACCESS_POLICY_SOURCE\" to copy its rules from."; return 1; fi
   # The app's allow policies; a policy that is only a reference (an id without rules) is read first.
   pol='[]'
@@ -122,4 +122,32 @@ cf_attach_policy() {
     done < <(jq -c '.[]' <<<"$old")
     ATTACH_NOTE="replaced the app-specific policy"
   fi
+}
+
+# --- Public routes (agents/access/public-paths.json) ---------------------------------------------------------
+# A path-scoped Access application ("<domain><path>") with a Bypass policy for everyone. It is more specific than the
+# whole-domain application, so Access lets that one route through (the app itself checks a secret there) and the rest
+# of the app stays behind the standard login.
+# $1 = JSON list of the Access applications (.result of GET .../access/apps), $2 = "<domain><path>", $3 = name,
+# $4 = "dry" to change nothing. Sets PUBLIC_NOTE ("created", "reused", "would create", "would reuse"); returns 1 with
+# PUBLIC_ERR set.
+PUBLIC_NOTE=""; PUBLIC_ERR=""
+cf_ensure_public_path() {
+  local existing body
+  PUBLIC_NOTE=""; PUBLIC_ERR=""
+  existing=$(jq -c --arg d "$2" '[.[]? | select(.domain == $d)][0] // empty' <<<"$1" 2>/dev/null) || existing=""
+  if [ -n "$existing" ]; then
+    # Reused only when it lets everyone through; anything else would still block the route.
+    if jq -e '[.policies[]? | select(type == "object") | .decision] | (length == 0 or index("bypass") != null)' <<<"$existing" >/dev/null 2>&1; then
+      PUBLIC_NOTE=$([ "$4" = dry ] && echo "would reuse" || echo "reused"); return 0
+    fi
+    PUBLIC_ERR="The Access application for $2 exists but has no Bypass policy, so the route is not public. Give it a Bypass policy for everyone in Cloudflare Zero Trust → Access → Applications."; return 1
+  fi
+  if [ "$4" = dry ]; then PUBLIC_NOTE="would create"; return 0; fi
+  body=$(jq -nc --arg d "$2" --arg n "$3" '{name: $n, domain: $d, type: "self_hosted", session_duration: "24h",
+    policies: [{name: "Public route", decision: "bypass", include: [{everyone: {}}]}]}')
+  if ! cf POST "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" "$body"; then
+    PUBLIC_ERR="Could not create the Access application for $2: $(cf_err "$perm_cf_apps")"; return 1
+  fi
+  PUBLIC_NOTE="created"
 }

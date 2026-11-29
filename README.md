@@ -24,6 +24,7 @@ app repo: factory.yml → build.yml (builder agent) → opens PR, issue → "Age
 | `.github/workflows/build.yml` | Reusable builder agent workflow |
 | `.github/workflows/review.yml` | Reusable reviewer agent workflow |
 | `.github/workflows/sync-caller.yml` | Sends caller workflow changes to the app repos |
+| `.github/workflows/access.yml` | Manual: standard Cloudflare Access login policy on the apps and the public routes, see [docs/new-app.md](docs/new-app.md#public-routes) |
 | `.github/workflows/health.yml` | Daily self-check that files "Factory health: …" tickets, see [docs/health-check.md](docs/health-check.md) |
 | `.github/workflows/secret-scan.yml` | Daily scan of Actions logs, Workers Builds logs and new commits for leaked secrets, see [docs/secret-scan.md](docs/secret-scan.md) |
 | `.github/workflows/stuck.yml` | Hourly check that retries tickets and PRs whose run died, see [docs/health-check.md](docs/health-check.md#stuck-tickets-and-prs-hourly) |
