@@ -8,6 +8,7 @@ set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/../lib/linear.sh"
 source "$here/../lib/issue-writer.sh"
+source "$here/../usage/lib.sh"
 
 projects=${PROJECTS:-[]}
 note=$ISSUE_DESCRIPTION
@@ -23,7 +24,7 @@ print(re.sub(r"\{\{([A-Z]+)\}\}", lambda m: v.get(m.group(1), ""), open(sys.argv
 
 # Claude never sees the Linear key.
 if [ -n "$WRITER_CLAUDE" ]; then answer=$(env -u LINEAR_API_KEY bash -c "$WRITER_CLAUDE" <<<"$prompt") || answer=""
-else answer=$(env -u LINEAR_API_KEY claude -p --max-turns 3 <<<"$prompt" 2>/dev/null) || answer=""; fi
+else answer=$(USAGE_TICKET=$IDENTIFIER usage_run issue-writer env -u LINEAR_API_KEY claude -p --max-turns 3 <<<"$prompt" 2>/dev/null) || answer=""; fi
 # Take the JSON object out of the answer, even when it is wrapped in a code fence.
 result=$(printf '%s\n' "$answer" | sed '/^```/d' | jq -c -s 'try (map(select(type == "object"))[0]) // empty' 2>/dev/null) || result=""
 if [ -z "$result" ]; then result=$(printf '%s' "$answer" | python3 -c '

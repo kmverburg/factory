@@ -33,6 +33,11 @@ on:
         required: false
       CLOUDFLARE_ACCOUNT_ID:
         required: false
+      # Optional: when both are set, every usage record is also sent to Foreman (docs/usage.md).
+      FOREMAN_URL:
+        required: false
+      FOREMAN_INGEST_SECRET:
+        required: false
 
 jobs:
   review:
@@ -99,6 +104,7 @@ jobs:
         run: bash "$FACTORY_DIR/agents/lib/render.sh" "$FACTORY_DIR/agents/review/prompt.md" text
 
       - name: Review with Claude
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -120,7 +126,31 @@ jobs:
           IDENTIFIER: ${{ steps.context.outputs.identifier }}
           IS_FOLLOW_UP: ${{ steps.context.outputs.is_follow_up }}
           AGENT_PR: ${{ steps.context.outputs.agent_pr }}
+        id: publish
         run: bash "$FACTORY_DIR/agents/review/publish.sh"
+
+      # Claude usage of this run (docs/usage.md): written as a small JSON file and kept as a run artifact. Never fails the run.
+      - name: Record Claude usage
+        if: always()
+        continue-on-error: true
+        env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          IDENTIFIER: ${{ steps.context.outputs.identifier }}
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
+        run: |
+          [ -n "$FACTORY_DIR" ] || exit 0
+          bash "$FACTORY_DIR/agents/usage/record.sh" review
+
+      - name: Keep usage records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage-review
+          path: ${{ runner.temp }}/factory-usage
+          if-no-files-found: ignore
 
       # A failed run because of Claude's usage limit is retried later (docs/usage-limits.md).
       - name: Retry after usage limit

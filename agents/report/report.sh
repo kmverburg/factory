@@ -3,11 +3,15 @@
 # from Linear and posts it as a project update on the Factory project, with a health. Claude only words the suggestions.
 # Usage: report.sh [--dry-run]   (or DRY_RUN=1: prints the update, posts nothing)
 # Env: LINEAR_API_KEY. Optional: REPORT_PROJECT (default "Factory"), REPORT_NOW (epoch seconds), REPORT_NO_LLM=1,
-#      REPORT_ISSUES_FILE (recorded issues JSON instead of Linear, for tests; no key needed).
+#      REPORT_ISSUES_FILE (recorded issues JSON instead of Linear, for tests; no key needed), REPORT_USAGE_FILE (recorded
+#      usage records JSON instead of the Actions artifacts, for tests). The usage section needs GH_TOKEN (actions: read) and
+#      GITHUB_REPOSITORY; without records it is left out.
 set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../lib/linear.sh
 source "$here/../lib/linear.sh"
+# shellcheck source=../usage/lib.sh
+source "$here/../usage/lib.sh"
 [ "$1" = "--dry-run" ] && DRY_RUN=1
 PROJECT=${REPORT_PROJECT:-Factory}
 now=${REPORT_NOW:-$(date -u +%s)}
@@ -48,7 +52,7 @@ if [ -z "$REPORT_NO_LLM" ] && command -v claude >/dev/null; then
     escalations: .this.escalations, escalation_reasons: .this.escalation_reasons, round_limit_hit: .this.round_limit_hit,
     failed_runs: .this.failed_runs, failure_causes: .this.failure_causes}' <<<"$report")
   p=${p//\{\{NUMBERS\}\}/$numbers}
-  out=$(env -u LINEAR_API_KEY claude -p --max-turns 3 --allowedTools "" <<<"$p" 2>/dev/null) || out=""
+  out=$(usage_run report env -u LINEAR_API_KEY claude -p --max-turns 3 --allowedTools "" <<<"$p" 2>/dev/null) || out=""
   grep -q '^### Suggestions' <<<"$out" && suggestions=$out
   [ -n "$suggestions" ] || echo "::warning::Claude gave no usable suggestions; using the plain ones" >&2
 fi
@@ -57,7 +61,21 @@ if [ -z "$suggestions" ]; then
     else ($t.escalation_reasons[0:3] | map("- \(.count) of \($t.escalations) escalations: \(.reason). Check whether this can be handled without a human.") | join("\n")) end)' <<<"$report")
 fi
 
+# Claude usage (agents/usage/): from the records stored as artifacts of the factory repo and every app repo. Never fails the report.
+usage_records='[]'
+if [ -n "$REPORT_USAGE_FILE" ]; then usage_records=$(<"$REPORT_USAGE_FILE")
+elif [ -n "$GH_TOKEN" ] && [ -n "$GITHUB_REPOSITORY" ]; then
+  owner=${GITHUB_REPOSITORY%%/*}
+  for repo in "$GITHUB_REPOSITORY" $(jq -r --arg o "$owner" '.[].repo | "\($o)/\(.)"' "$here/../scout/apps.json" 2>/dev/null); do
+    got=$(bash "$here/../usage/collect.sh" "$repo" "$((now - 14 * 86400))" 2>/dev/null) || got='[]'
+    usage_records=$(jq -c --argjson g "${got:-[]}" '. + $g' <<<"$usage_records" 2>/dev/null) || true
+  done
+fi
+usage_section=$(jq -nc --argjson n "$now" --argjson r "${usage_records:-[]}" '{now: $n, records: $r}' | jq -c -f "$here/../usage/report.jq" | jq -r -f "$here/../usage/render.jq") \
+  || { echo "::warning::Could not build the usage section" >&2; usage_section=""; }
+
 body=$(jq -nr --argjson r "$report" --arg s "$suggestions" --arg d "$today" '{report: $r, suggestions: $s, date: $d}' | jq -r -f "$here/render.jq")
+[ -z "$usage_section" ] || body=$(printf '%s\n\n%s' "$body" "$usage_section")
 health=$(jq -r .health <<<"$report")
 if [ -n "$DRY_RUN" ]; then
   echo "--- would post as a project update on $PROJECT (health: $health)"; echo "$body"; exit 0

@@ -28,6 +28,7 @@ app repo: factory.yml → build.yml (builder agent) → opens PR, issue → "Age
 | `.github/workflows/secret-scan.yml` | Daily scan of Actions logs, Workers Builds logs and new commits for leaked secrets, see [docs/secret-scan.md](docs/secret-scan.md) |
 | `.github/workflows/stuck.yml` | Hourly check that retries tickets and PRs whose run died, see [docs/health-check.md](docs/health-check.md#stuck-tickets-and-prs-hourly) |
 | `.github/workflows/weekly-report.yml` | Mondays: weekly factory report (autonomy, lead time, escalations) as a Linear project update, see [docs/weekly-report.md](docs/weekly-report.md) |
+| `agents/usage/` | Records Claude usage per run (tokens, cost estimate, ticket, agent) as run artifacts, comments the sum on merged tickets and feeds the weekly report and Foreman, see [docs/usage.md](docs/usage.md) |
 | `agents/lib/issue-writer.sh`, `agents/issue-writer/` | The issue writer: the one way tickets are created, and rough notes from Koen become proper tickets, see [docs/issue-writer.md](docs/issue-writer.md) |
 | `.github/workflows/issue-writer.yml` | Rewrites rough notes in Triage into proper tickets |
 | `templates/app-repo/` | The two files every app repo needs |

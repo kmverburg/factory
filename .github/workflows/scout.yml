@@ -67,4 +67,17 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
           GITHUB_OWNER: ${{ github.repository_owner }}
+          # Optional: usage records are also sent to Foreman when both are set (docs/usage.md).
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
         run: bash agents/scout/run.sh
+
+      # Claude usage of this run (docs/usage.md), kept as a run artifact.
+      - name: Keep usage records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage-scout
+          path: ${{ runner.temp }}/factory-usage
+          if-no-files-found: ignore
