@@ -1,0 +1,8 @@
+[
+  {"for": "create the Worker's custom domain", "permission": "Workers Scripts Write", "scope": "Account"},
+  {"for": "create the Worker's custom domain", "permission": "DNS Write", "scope": "Zone (the domain's zone)"},
+  {"for": "create the Worker's custom domain", "permission": "Zone Read", "scope": "Zone (the domain's zone)"},
+  {"for": "create the Worker's storage (KV)", "permission": "Workers KV Storage Write", "scope": "Account"},
+  {"for": "create the Cloudflare Access application", "permission": "Access: Apps and Policies Write", "scope": "Account"},
+  {"for": "read the Access team domain", "permission": "Access: Organizations, Identity Providers, and Groups Read", "scope": "Account"}
+]

@@ -1,0 +1,59 @@
+# New app workflow (KV-90). The relay sends `factory-new-app` when a ticket with the label "New app" in the Factory
+# project moves to Agent Ready; agents/new-app/run.sh creates the repo, the Linear project, the login, the factory
+# wiring PR and the first ticket. Can also be run by hand as a dry run. See docs/new-app.md.
+# The ticket text is untrusted: it only reaches the script through environment variables.
+name: New app
+
+on:
+  repository_dispatch:
+    types: [factory-new-app]
+  workflow_dispatch:
+    inputs:
+      identifier:
+        description: "The New app ticket (for example KV-90)"
+        required: true
+      dry_run:
+        description: "Only list what would be created"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: new-app-${{ github.event.client_payload.identifier || inputs.identifier }}
+  cancel-in-progress: false
+
+jobs:
+  new-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # No `repositories` filter: one token for every repo the factory app is installed on (it needs
+      # Administration, Contents, Pull requests, Actions and Issues/Metadata on them).
+      - name: Factory app token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FACTORY_APP_ID }}
+          private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Set up the new app
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          FACTORY_REPO: ${{ github.event.repository.name }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          IDENTIFIER: ${{ github.event.client_payload.identifier || inputs.identifier }}
+          TICKET_DESCRIPTION: ${{ github.event.client_payload.description }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then bash agents/new-app/run.sh --dry-run; else bash agents/new-app/run.sh; fi

@@ -46,11 +46,14 @@ interface LinearIssue {
   url: string;
   state: { id: string; name: string };
   project: { name: string } | null;
+  labels?: { nodes: { name: string }[] };
   team: { states: { nodes: { id: string; name: string }[] } };
 }
 
 const LINEAR_API = "https://api.linear.app/graphql";
 const MAX_DESCRIPTION_CHARS = 20_000;
+/** Label (in the factory project) of tickets that create a whole new app instead of being built. */
+const NEW_APP_LABEL = "New app";
 const MAX_WEBHOOK_AGE_MS = 5 * 60 * 1000;
 
 export default {
@@ -428,6 +431,15 @@ async function handleIssue(issueId: string, env: Env): Promise<void> {
   }
 
   const description = (issue.description ?? "").slice(0, MAX_DESCRIPTION_CHARS);
+
+  // A "New app" ticket in the factory's own project is not built: the new app workflow sets the app up (docs/new-app.md).
+  const isNewApp = (issue.labels?.nodes ?? []).some((l) => sameName(l.name, NEW_APP_LABEL));
+  const isFactoryProject = !!env.FACTORY_REPO && repo === fullRepoName(env.FACTORY_REPO, env.GITHUB_OWNER);
+  if (isNewApp && isFactoryProject) {
+    await startNewApp(issue, repo, description, env);
+    return;
+  }
+
   const response = await dispatchBuild(repo, {
     event_type: "factory-build",
     client_payload: {
@@ -456,6 +468,27 @@ async function handleIssue(issueId: string, env: Env): Promise<void> {
   await addComment(
     issue.id,
     `🏭 Picked up by the factory. Building in \`${repo}\`; progress is in [GitHub Actions](https://github.com/${repo}/actions).`,
+    env,
+  );
+}
+
+/** Starts the new app workflow (`factory-new-app`) in the factory repo for a "New app" ticket. */
+async function startNewApp(issue: LinearIssue, repo: string, description: string, env: Env): Promise<void> {
+  const response = await dispatchBuild(repo, {
+    event_type: "factory-new-app",
+    client_payload: { issue_id: issue.id, identifier: issue.identifier, title: issue.title, description, url: issue.url },
+  }, env);
+  if (!response.ok) {
+    console.error(`New app dispatch to ${repo} failed`, response.status, await response.text());
+    await addComment(issue.id, dispatchFailureMessage(repo, response.status, env), env);
+    await setState(issue, env.NEEDS_HUMAN_STATE, env);
+    return;
+  }
+  console.log(`${issue.identifier}: new app workflow started in ${repo}`);
+  await setState(issue, env.AGENT_WORKING_STATE, env);
+  await addComment(
+    issue.id,
+    `🏭 Picked up as a **New app** ticket. Setting up the app in [GitHub Actions](https://github.com/${repo}/actions); a comment here lists everything that was created.`,
     env,
   );
 }
@@ -710,6 +743,7 @@ async function getIssue(id: string, env: Env): Promise<LinearIssue | null> {
         id identifier title description url
         state { id name }
         project { name }
+        labels(first: 50) { nodes { name } }
         team { states(first: 30) { nodes { id name } } }
       }
     }`,
