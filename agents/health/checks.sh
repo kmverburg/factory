@@ -223,6 +223,34 @@ check_cloudflare() {
     "In Cloudflare: Workers & Pages → the Worker → Settings → Build → reconnect the Git repo (check that Cloudflare still has access to the GitHub organization), then make the *Workers Builds* check required on \`main\`."
 }
 
+# ---------- Cloudflare Access ----------
+
+# Every app's Access application must use the standard reusable policy (name: ACCESS_POLICY_NAME, default "Factory apps"),
+# so who may log in is decided in one place. The application is found by the repo's name in its name or domain.
+# Can't judge (no token, Cloudflare unreadable, no application for the app): says so on stderr, files nothing.
+# $1 = repo
+check_access() {
+  local repo=$1 name=${1##*/} policy=${ACCESS_POLICY_NAME:-Factory apps} base res code file pid app
+  base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/access"
+  # Only the apps in the scout's apps.json have a login of their own (not the factory's relay).
+  jq -e --arg r "$name" 'any(.[]; .repo == $r)' "$APPS_FILE" >/dev/null 2>&1 || return 0
+  if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then echo "skipped the Access policy of $repo: no Cloudflare token" >&2; return 0; fi
+  res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/apps?per_page=100"); code=${res%%$'\t'*}; file=${res#*$'\t'}
+  if [ "$code" != 200 ]; then echo "skipped the Access policy of $repo: Cloudflare did not list the Access applications (HTTP $code; the token may lack Access: Apps and Policies: Read)" >&2; return 0; fi
+  app=$(jq -c --arg s "$name" '[.result[]? | select(((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase)))][0] // empty' "$file" 2>/dev/null)
+  if [ -z "$app" ]; then echo "skipped the Access policy of $repo: no Access application matches \"$name\"" >&2; return 0; fi
+  res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/policies?per_page=100"); code=${res%%$'\t'*}; file=${res#*$'\t'}
+  if [ "$code" != 200 ]; then echo "skipped the Access policy of $repo: Cloudflare did not list the Access policies (HTTP $code)" >&2; return 0; fi
+  pid=$(jq -r --arg n "$policy" '[.result[]? | select(.name == $n)][0].id // empty' "$file" 2>/dev/null)
+  if [ -z "$pid" ]; then
+    problem "The reusable Access policy \"$policy\" does not exist, so \`$(jq -r '.domain // .name' <<<"$app")\` can't use it."
+  elif ! jq -e --arg p "$pid" '[.policies[]? | (if type == "object" then .id else . end)] | index($p) != null' <<<"$app" >/dev/null 2>&1; then
+    problem "The Access application \`$(jq -r '.domain // .name' <<<"$app")\` does not use the policy \"$policy\"."
+  fi
+  finish "access-${name}" "Access policy of ${name} is not the standard one" \
+    "Run \`bash agents/access/apply.sh $name\` (docs/new-app.md, Standard login policy) or attach \"$policy\" in Cloudflare Zero Trust → Access → Applications → the app → Policies."
+}
+
 # ---------- Linear links ----------
 
 check_linear_links() { # $1 = repo, $2 = project
