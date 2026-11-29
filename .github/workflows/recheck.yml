@@ -41,6 +41,7 @@ jobs:
         env:
           FACTORY_REPO: ${{ github.repository_owner }}/factory
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           CHECK_NAME: ${{ inputs.check_name }}
           HEAD_SHA: ${{ inputs.head_sha }}
           PR_NUMBER: ${{ inputs.pr_number }}

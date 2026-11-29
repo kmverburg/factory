@@ -51,6 +51,7 @@ jobs:
       - name: Merge
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_REPO: ${{ github.repository }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           PR_NUMBER: ${{ inputs.pr_number }}
           IDENTIFIER: ${{ inputs.identifier }}

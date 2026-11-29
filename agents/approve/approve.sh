@@ -12,8 +12,9 @@ poll_seconds=${CHECK_POLL_SECONDS:-30}
 run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 say() { linear_comment "$IDENTIFIER" "$1"; echo "$1"; }
 
-if ! pr=$(gh pr view "$PR_NUMBER" --json state,url,labels,headRefName 2>/dev/null); then
-  say "🏭 Couldn't approve: pull request #$PR_NUMBER could not be read. Run: $run_url"; exit 0
+oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-300; }
+if ! pr=$(gh pr view "$PR_NUMBER" --json state,url,labels,headRefName,mergeable 2>&1); then
+  say "🏭 Couldn't approve: pull request #$PR_NUMBER could not be read: $(oneline "$pr"). Run: $run_url"; exit 0
 fi
 url=$(jq -r .url <<<"$pr")
 case "$(jq -r .state <<<"$pr")" in
@@ -46,11 +47,21 @@ while :; do
   sleep "$poll_seconds"; waited=$((waited + poll_seconds))
 done
 
+# A conflicting PR is never merged: auto-merge waits for the conflict round (update.sh) and the checks.
+if [ "$(jq -r .mergeable <<<"$pr")" = "CONFLICTING" ]; then
+  if aerr=$(gh pr merge "$PR_NUMBER" --auto --squash --delete-branch 2>&1); then
+    say "🏭 PR #$PR_NUMBER has a conflict with main; it'll be resolved first. Auto-merge is on, so $url merges by itself once the conflict round and its checks are done."
+  else
+    say "🏭 PR #$PR_NUMBER has a conflict with main; it'll be resolved first, but auto-merge couldn't be turned on: $(oneline "$aerr"). Approve again after the conflict round. Run: $run_url"
+  fi
+  exit 0
+fi
+
 if err=$(gh pr merge "$PR_NUMBER" --squash --delete-branch 2>&1); then
   say "✅ Merged $url (squash, branch deleted) on your approval."
-elif gh pr merge "$PR_NUMBER" --auto --squash --delete-branch >/dev/null 2>&1; then
-  say "🏭 $url couldn't merge yet ($(printf '%s' "$err" | tr '\n' ' ' | cut -c1-200)), so auto-merge is on: it merges when GitHub's requirements are met."
+elif aerr=$(gh pr merge "$PR_NUMBER" --auto --squash --delete-branch 2>&1); then
+  say "🏭 $url couldn't merge yet ($(oneline "$err")), so auto-merge is on: it merges when GitHub's requirements are met."
 else
-  say "🏭 Couldn't merge $url: $(printf '%s' "$err" | tr '\n' ' ' | cut -c1-300). Run: $run_url"
+  say "🏭 Couldn't merge $url: $(oneline "$err"). Auto-merge failed too: $(oneline "$aerr"). Run: $run_url"
 fi
 exit 0
