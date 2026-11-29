@@ -35,4 +35,17 @@ jobs:
           ISSUE_DESCRIPTION: ${{ github.event.client_payload.description }}
           ISSUE_PROJECT: ${{ github.event.client_payload.project }}
           PROJECTS: ${{ toJSON(github.event.client_payload.projects) }}
+          # Optional: usage records are also sent to Foreman when both are set (docs/usage.md).
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
         run: bash agents/issue-writer/run.sh
+
+      # Claude usage of this run (docs/usage.md), kept as a run artifact.
+      - name: Keep usage records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage-issue-writer
+          path: ${{ runner.temp }}/factory-usage
+          if-no-files-found: ignore

@@ -1,0 +1,9 @@
+{
+  "_comment": "API list prices in dollars per million tokens. The only place prices live: used when Claude's run summary has no cost (subscription login). The first entry whose `match` is a substring of the model name wins; `default` is used for unknown models. Update when Anthropic's prices change.",
+  "models": [
+    {"match": "opus",   "input": 15,  "output": 75, "cache_read": 1.5,  "cache_write": 18.75},
+    {"match": "sonnet", "input": 3,   "output": 15, "cache_read": 0.3,  "cache_write": 3.75},
+    {"match": "haiku",  "input": 1,   "output": 5,  "cache_read": 0.1,  "cache_write": 1.25}
+  ],
+  "default": {"input": 3, "output": 15, "cache_read": 0.3, "cache_write": 3.75}
+}

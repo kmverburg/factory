@@ -17,6 +17,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/../lib/linear.sh"
 source "$here/../lib/issue-writer.sh"
 source "$here/../lib/usage-limit.sh"
+source "$here/../usage/lib.sh"
 [ "$1" = "--dry-run" ] && DRY_RUN=1
 MAX_NEW=3
 LABEL="source:logs"
@@ -45,7 +46,7 @@ probe_usage_limit() {
 ask_claude() {
   local out
   [ -z "$SCOUT_NO_LLM" ] && command -v claude >/dev/null || return 1
-  out=$(cd "${3:-.}" && env -u CLOUDFLARE_OBSERVABILITY_TOKEN -u CLOUDFLARE_ACCOUNT_ID -u LINEAR_API_KEY -u GH_TOKEN claude -p --max-turns 15 --allowedTools "Read,Grep,Glob" <<<"$1" 2>/dev/null) || return 1
+  out=$(cd "${3:-.}" && usage_run scout env -u CLOUDFLARE_OBSERVABILITY_TOKEN -u CLOUDFLARE_ACCOUNT_ID -u LINEAR_API_KEY -u GH_TOKEN claude -p --max-turns 15 --allowedTools "Read,Grep,Glob" <<<"$1" 2>/dev/null) || return 1
   grep -q "$2" <<<"$out" || return 1
   echo "$out"
 }

@@ -21,6 +21,11 @@ on:
         required: false
       FACTORY_APP_PRIVATE_KEY:
         required: false
+      # Optional: when both are set, every usage record is also sent to Foreman (docs/usage.md).
+      FOREMAN_URL:
+        required: false
+      FOREMAN_INGEST_SECRET:
+        required: false
 
 jobs:
   build:
@@ -90,6 +95,7 @@ jobs:
         run: bash "$FACTORY_DIR/agents/lib/render.sh" "$FACTORY_DIR/agents/build/prompt.md" text
 
       - name: Build with Claude
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -120,6 +126,29 @@ jobs:
           BASE_SHA: ${{ steps.branch.outputs.base_sha }}
           BASE_BRANCH: ${{ steps.branch.outputs.base }}
         run: bash "$FACTORY_DIR/agents/build/publish.sh"
+
+      # Claude usage of this run (docs/usage.md): written as a small JSON file and kept as a run artifact. Never fails the run.
+      - name: Record Claude usage
+        if: always()
+        continue-on-error: true
+        env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          PR_NUMBER_OUT: ${{ steps.publish.outputs.pr_number }}
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
+        run: |
+          [ -n "$FACTORY_DIR" ] || exit 0
+          bash "$FACTORY_DIR/agents/usage/record.sh" build
+
+      - name: Keep usage records
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-usage-build
+          path: ${{ runner.temp }}/factory-usage
+          if-no-files-found: ignore
 
       - name: Report failure
         if: failure()
