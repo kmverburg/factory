@@ -46,9 +46,10 @@ cat > "$fake/gh" <<'GH'
 echo "gh $*" >> "$GH_LOG"
 case "$*" in
   "api orgs/kmverburg") echo '{}' ;;
-  "api repos/kmverburg/my-notes") [ -f "$STATE/repo" ] && echo '{}' || exit 1 ;;
+  "api repos/kmverburg/my-notes") if [ -f "$STATE/private" ]; then echo '{"private":true}'; elif [ -f "$STATE/repo" ]; then echo '{"private":false}'; else exit 1; fi ;;
   "api repos/kmverburg/my-notes/branches/main") git --git-dir="$BASE/kmverburg/my-notes.git" rev-parse -q --verify main >/dev/null 2>&1 || exit 1 ;;
-  "api -X POST orgs/kmverburg/repos"*) git init -q --bare -b main "$BASE/kmverburg/my-notes.git"; touch "$STATE/repo"; echo '{}' ;;
+  "api -X POST orgs/kmverburg/repos"*) if [ -n "$FAKE_GH_CREATE_FAIL" ]; then echo '{"message":"Resource not accessible by integration","status":"403"}'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; fi
+    git init -q --bare -b main "$BASE/kmverburg/my-notes.git"; touch "$STATE/repo"; case "$*" in *private=true*) touch "$STATE/private" ;; esac; echo '{}' ;;
   "api repos/kmverburg/my-notes/rulesets") if [ -f "$STATE/ruleset" ]; then echo '[{"name":"main","target":"branch"}]'; else echo '[]'; fi ;;
   "api -X POST repos/kmverburg/my-notes/rulesets"*) cat >> "$STATE/ruleset.json"; touch "$STATE/ruleset" ;;
   "pr list"*) [ -f "$STATE/pr" ] && echo "https://github.com/kmverburg/factory/pull/7" ;;
@@ -58,8 +59,18 @@ exit 0
 GH
 cat > "$fake/curl" <<'CU'
 #!/usr/bin/env bash
-method=GET; data=""; url=""
-while [ $# -gt 0 ]; do case "$1" in -X) method=$2; shift ;; -d) data=$2; shift ;; https://*) url=$1 ;; esac; shift; done
+method=GET; data=""; url=""; want_status=0
+while [ $# -gt 0 ]; do case "$1" in -X) method=$2; shift ;; -d) data=$2; shift ;; -w) want_status=1; shift ;; https://*) url=$1 ;; esac; shift; done
+status=200
+if [ "$method" = POST ] && [[ "$url" == *cloudflare*/access/apps* ]] && [ -n "$FAKE_ACCESS_POST_STATUS" ]; then
+  echo "$method $url $(echo "$data" | jq -c . 2>/dev/null)" >> "$CURL_LOG"
+  printf '%s' "$FAKE_ACCESS_POST_BODY"; [ "$want_status" = 0 ] || printf '\n%s' "$FAKE_ACCESS_POST_STATUS"; exit 0
+fi
+if [[ "$url" == *cloudflare*/user/tokens/tok1 ]] && [ -n "$FAKE_TOKEN_READ_FAIL" ]; then
+  echo "$method $url" >> "$CURL_LOG"
+  printf '%s' '{"success":false,"errors":[{"code":9109,"message":"Unauthorized to access requested resource"}]}'; [ "$want_status" = 0 ] || printf '\n403'; exit 0
+fi
+[ "$want_status" = 0 ] || trap 'printf "\n%s" "$status"' EXIT
 echo "$method $url $(echo "$data" | jq -c . 2>/dev/null)" >> "$CURL_LOG"
 ok() { echo "{\"success\":true,\"result\":$1}"; }
 case "$url" in
@@ -101,6 +112,7 @@ What it should do: Shared notes for two people.
 Secrets: OPENAI_API_KEY'
 run() { : > "$CURL_LOG"; : > "$GH_LOG"; bash "$here/run.sh" "$@" > "$t/out.txt" 2>&1 || echo "exit $?" >> "$t/out.txt"; [ -z "$SHOW" ] || cat "$t/out.txt"; }
 mutations() { grep -c 'POST https://api.linear.app' "$CURL_LOG" || true; }
+last_comment() { grep commentCreate "$CURL_LOG" | sed 's/^[A-Z]* [^ ]* //' | jq -rs 'map(.variables.b | select(test("The new app|Setting up|stopped"))) | last // ""'; }
 comments() { grep commentCreate "$CURL_LOG" | sed 's/^[A-Z]* [^ ]* //' | jq -r '.variables.b'; }
 inputs() { grep issueCreate "$CURL_LOG" | sed "s/^[A-Z]* [^ ]* //" | jq -c ".variables.input"; }
 
@@ -134,6 +146,7 @@ rm -f "$STATE/tickets" "$STATE/counter"
 run
 check "full: exit ok" 0 "$(count '^exit' "$t/out.txt")"
 check "full: repo created in the org" 1 "$(count 'api -X POST orgs/kmverburg/repos' "$GH_LOG")"
+check "full: repo created public by default" 1 "$(count 'api -X POST orgs/kmverburg/repos.*private=false' "$GH_LOG")"
 check "full: starter pushed" my-notes "$(git --git-dir="$BASE/kmverburg/my-notes.git" show main:package.json | jq -r .name)"
 check "full: login values in wrangler.toml ([vars] and [previews.vars])" 4 "$(git --git-dir="$BASE/kmverburg/my-notes.git" show main:wrangler.toml | grep -c 'ACCESS_AUD = "aud123"\|ACCESS_TEAM_DOMAIN = "team.cloudflareaccess.com"')"
 check "full: ruleset requires check" 1 "$(grep -c '"context": "check"' "$STATE/ruleset.json")"
@@ -168,6 +181,59 @@ check "again: no second Access app" 0 "$(grep -c '^POST https://api.cloudflare' 
 check "again: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
 check "again: no tickets created" 0 "$(count 'issueCreate' "$CURL_LOG")"
 check "again: still Done" 1 "$(count '"s-done"' "$CURL_LOG")"
+
+# Public by default.
+check "full: no private warning" 0 "$(last_comment | grep -c 'is \*\*private\*\*' || true)"
+
+# A fresh world for each scenario below: nothing created yet (the factory remote keeps its wiring branch, which is reused).
+reset() { rm -rf "$STATE" "$BASE/kmverburg/my-notes.git"; mkdir -p "$STATE"; }
+
+# Private repo: warns, skips the ruleset and auto-merge, does not fail.
+reset
+TICKET_DESCRIPTION="$TICKET_DESCRIPTION
+Visibility: private" run
+check "private: exit ok" 0 "$(count '^exit' "$t/out.txt")"
+check "private: repo created private" 1 "$(count 'api -X POST orgs/kmverburg/repos.*private=true' "$GH_LOG")"
+check "private: no ruleset" 0 "$(count 'rulesets' "$GH_LOG")"
+check "private: auto-merge not asked for" 0 "$(count 'allow_auto_merge' "$GH_LOG")"
+check "private: other settings and labels still done" 1 "$(count 'can_approve_pull_request_reviews=true' "$GH_LOG")"
+check "private: labels" 6 "$(count 'label create' "$GH_LOG")"
+check "private: comment warns about rulesets and auto-merge" 1 "$(last_comment | grep -c "is \*\*private\*\*.*rulesets.*auto-merge don't work")"
+check "private: New app ticket is Done" 1 "$(count '"s-done"' "$CURL_LOG")"
+TICKET_DESCRIPTION="$TICKET_DESCRIPTION
+Visibility: private" run --dry-run
+check "private dry run: says it skips the ruleset" 1 "$(grep -c 'skipping auto-merge and the ruleset' "$t/out.txt")"
+check "bad visibility is refused" 1 "$(TICKET_DESCRIPTION="$TICKET_DESCRIPTION
+Visibility: secret" run; count 'Visibility: ' "$CURL_LOG")"
+
+# Cloudflare answers with an error message: it is shown, with the permission.
+reset
+FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
+check "cf error: ticket not Done" 0 "$(count '"s-done"' "$CURL_LOG")"
+check "cf error: Needs Human" 1 "$(count '"s-nh"' "$CURL_LOG")"
+check "cf error: shows status and Cloudflare's message" 1 "$(last_comment | grep -c 'Could not create the Cloudflare Access application for notes.example.com: HTTP 403: Authentication error\.')"
+check "cf error: names the permission" 1 "$(last_comment | grep -c 'Permission needed: Cloudflare token: Account → Access: Apps and Policies → Edit')"
+
+# Cloudflare fails without a response body: the status is shown, not an empty string.
+reset
+FAKE_ACCESS_POST_STATUS=502 FAKE_ACCESS_POST_BODY='' run
+check "cf no body: shows the status" 1 "$(last_comment | grep -c 'for notes.example.com: HTTP 502: no error text in the response\.')"
+
+# GitHub permission error: GitHub's answer and the permission name are shown.
+reset
+FAKE_GH_CREATE_FAIL=1 run
+check "gh error: exit failed" 1 "$(count '^exit 1' "$t/out.txt")"
+check "gh error: shows status and GitHub's message" 1 "$(last_comment | grep -c 'Could not create the repo kmverburg/my-notes: HTTP 403: Resource not accessible by integration\.')"
+check "gh error: names the permission" 1 "$(last_comment | grep -c 'Permission needed: GitHub App: Repository permissions → Administration')"
+check "gh error: no guess about the cause" 0 "$(last_comment | grep -c 'does the factory app have')"
+
+# The token can't read its own permissions: one note says which steps were not checked in advance.
+reset
+FAKE_TOKEN_READ_FAIL=1 run
+check "token unreadable: run still succeeds" 0 "$(count '^exit' "$t/out.txt")"
+check "token unreadable: note names the real error and the permission" 1 "$(last_comment | grep -c 'reading the token.s permissions: HTTP 403: Unauthorized to access requested resource\. Permission needed: Cloudflare token: User → API Tokens → Read')"
+check "token unreadable: note lists steps not checked" 1 "$(last_comment | grep -c 'could not be checked in advance: .*Access application')"
+check "token unreadable: says it once" 1 "$(last_comment | grep -c 'could not be checked in advance')"
 
 # The workflow file and the docs exist.
 grep -q 'factory-new-app' "$root/.github/workflows/new-app.yml" && echo "ok   workflow listens for factory-new-app" || { echo "FAIL workflow does not listen for factory-new-app"; fail=1; }
