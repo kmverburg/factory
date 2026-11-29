@@ -76,8 +76,15 @@ ok() { echo "{\"success\":true,\"result\":$1}"; }
 case "$url" in
   *cloudflare*/user/tokens/verify) ok '{"id":"tok1"}' ;;
   *cloudflare*/user/tokens/tok1) jq -nc --argjson g "$CF_GROUPS" '{success: true, result: {policies: [{effect: "allow", permission_groups: ($g | map({name: .}))}]}}' ;;
-  *cloudflare*/access/apps*) if [ "$method" = POST ]; then echo '{"aud":"aud123","domain":"notes.example.com"}' > "$STATE/access"; fi
-    if [ -f "$STATE/access" ]; then ok "$([ "$method" = POST ] && cat "$STATE/access" || jq -sc . "$STATE/access")"; else ok '[]'; fi ;;
+  *cloudflare*/access/policies*)
+    [ -f "$STATE/policies" ] || echo '[]' > "$STATE/policies"
+    if [ "$method" = POST ]; then jq -c --argjson d "$data" '. + [$d + {id: "pol1", reusable: true}]' "$STATE/policies" > "$STATE/policies.new" && mv "$STATE/policies.new" "$STATE/policies"; ok '{"id":"pol1"}'
+    else ok "$(cat "$STATE/policies")"; fi ;;
+  *cloudflare*/access/apps/*/policies/*) ok '{}' ;;
+  *cloudflare*/access/apps/app-n) if [ "$method" = PUT ]; then echo "$data" > "$STATE/access"; fi; ok "$(cat "$STATE/access")" ;;
+  *cloudflare*/access/apps*) if [ "$method" = POST ]; then jq -nc --argjson d "$data" '{id: "app-n", aud: "aud123", domain: $d.domain, policies: $d.policies}' > "$STATE/access"; fi
+    BP='{"id":"app-bp","name":"Backpack","domain":"backpack.example.com","aud":"bpaud","policies":[{"id":"bp-pol","name":"Koen","decision":"allow","reusable":false,"include":[{"email_domain":{"domain":"example.com"}},{"email":{"email":"koen@example.com"}}],"exclude":[],"require":[]}]}'
+    if [ "$method" = POST ]; then ok "$(cat "$STATE/access")"; elif [ -f "$STATE/access" ]; then ok "[$BP,$(cat "$STATE/access")]"; else ok "[$BP]"; fi ;;
   *cloudflare*/access/organizations) ok '{"auth_domain":"team.cloudflareaccess.com"}' ;;
   *api.linear.app*)
     q=$(jq -r .query <<<"$data"); v=$(jq -c .variables <<<"$data")
@@ -104,7 +111,7 @@ esac
 CU
 chmod +x "$fake/"*
 export PATH="$fake:$PATH" LINEAR_API_KEY=lin_x GH_TOKEN=gh_x GITHUB_OWNER=kmverburg FACTORY_REPO=factory GIT_BASE="file://$BASE" \
-  CLOUDFLARE_API_TOKEN=cf_x CLOUDFLARE_ACCOUNT_ID=acc IDENTIFIER=KV-90 RUN_URL=https://example/run
+  CLOUDFLARE_API_TOKEN=cfut_secretvalueXYZ1 CLOUDFLARE_ACCOUNT_ID=acc IDENTIFIER=KV-90 RUN_URL=https://example/run
 export CF_GROUPS='["Workers Scripts Write","DNS Write","Zone Read","Workers KV Storage Write","Access: Apps and Policies Edit","Access: Organizations, Identity Providers, and Groups Read"]'
 export TICKET_DESCRIPTION='Name: my-notes
 Domain: notes.example.com
@@ -154,7 +161,11 @@ check "full: auto-merge allowed" 1 "$(count 'allow_auto_merge=true' "$GH_LOG")"
 check "full: Actions may create PRs" 1 "$(count 'can_approve_pull_request_reviews=true' "$GH_LOG")"
 check "full: labels" 6 "$(count 'label create' "$GH_LOG")"
 check "full: Linear project" 1 "$(count 'projectCreate' "$CURL_LOG")"
-check "full: Access app created for Koen" 1 "$(grep -c '^POST https://api.cloudflare.*access/apps.*"domain":"notes.example.com".*linear@kmverburg.nl' "$CURL_LOG")"
+check "full: reusable policy created from Backpack's rules" 1 "$(grep -c '^POST https://api.cloudflare.*access/policies.*"name":"Factory apps".*"decision":"allow".*"email":"koen@example.com"' "$CURL_LOG")"
+check "full: policy is created before the app" 1 "$(grep '^POST https://api.cloudflare' "$CURL_LOG" | head -1 | grep -c 'access/policies')"
+check "full: Access app created with the standard policy, no app-specific one" 1 "$(grep -c '^POST https://api.cloudflare.*access/apps.*"domain":"notes.example.com".*"policies":\["pol1"\]' "$CURL_LOG")"
+check "full: nobody is let in by an app-specific email" 0 "$(grep '^POST https://api.cloudflare.*access/apps' "$CURL_LOG" | grep -c 'linear@kmverburg.nl')"
+check "full: OWNER_EMAIL not used for Access" 0 "$(grep -c 'FACTORY_OWNER_EMAIL\|ACCESS_EMAIL' "$here/run.sh" || true)"
 check "full: wiring branch pushed" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" branch --list 'new-app/my-notes' | wc -l)"
 check "full: wiring branch edits the relay" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" show new-app/my-notes:relay/wrangler.jsonc | grep -c '"My Notes": "my-notes"')"
 check "full: wiring branch edits the scout list" "My Notes" "$(git --git-dir="$BASE/kmverburg/factory.git" show new-app/my-notes:agents/scout/apps.json | jq -r '.[-1].project')"
@@ -177,7 +188,8 @@ check "again: no second repo" 0 "$(count 'api -X POST orgs/kmverburg/repos' "$GH
 check "again: repo untouched" "$before_repo" "$(git --git-dir="$BASE/kmverburg/my-notes.git" rev-parse main)"
 check "again: no second ruleset" 0 "$(count 'api -X POST repos/kmverburg/my-notes/rulesets' "$GH_LOG")"
 check "again: no second project" 0 "$(count 'projectCreate' "$CURL_LOG")"
-check "again: no second Access app" 0 "$(grep -c '^POST https://api.cloudflare' "$CURL_LOG" || true)"
+check "again: no second Access app or policy" 0 "$(grep -c '^POST https://api.cloudflare' "$CURL_LOG" || true)"
+check "again: Access app not changed" 0 "$(grep -c '^PUT https://api.cloudflare' "$CURL_LOG" || true)"
 check "again: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
 check "again: no tickets created" 0 "$(count 'issueCreate' "$CURL_LOG")"
 check "again: still Done" 1 "$(count '"s-done"' "$CURL_LOG")"
@@ -206,12 +218,38 @@ check "private dry run: says it skips the ruleset" 1 "$(grep -c 'skipping auto-m
 check "bad visibility is refused" 1 "$(TICKET_DESCRIPTION="$TICKET_DESCRIPTION
 Visibility: secret" run; count 'Visibility: ' "$CURL_LOG")"
 
+# An existing policy "Factory apps" is reused and never changed.
+reset
+echo '[{"id":"pol-existing","name":"Factory apps","decision":"allow","include":[{"email":{"email":"x@example.com"}}],"reusable":true}]' > "$STATE/policies"
+run
+check "existing policy: exit ok" 0 "$(count '^exit' "$t/out.txt")"
+check "existing policy: none created" 0 "$(grep -c '^POST https://api.cloudflare.*access/policies' "$CURL_LOG" || true)"
+check "existing policy: never written" 0 "$(grep -c '^\(PUT\|DELETE\) https://api.cloudflare.*access/policies' "$CURL_LOG" || true)"
+check "existing policy: the new app uses it" 1 "$(grep -c '^POST https://api.cloudflare.*access/apps.*"policies":\["pol-existing"\]' "$CURL_LOG")"
+check "existing policy: its rules are untouched" "x@example.com" "$(jq -r '.[0].include[0].email.email' "$STATE/policies")"
+
+# The policy name is a setting.
+reset
+ACCESS_POLICY_NAME="Everyone I know" run
+check "policy name: a setting" 1 "$(grep -c '^POST https://api.cloudflare.*access/policies.*"name":"Everyone I know"' "$CURL_LOG")"
+
+# An app that already has an app-specific policy (like Foreman): the standard one is attached, then the old one goes.
+reset
+echo '{"id":"app-n","aud":"aud123","domain":"notes.example.com","policies":[{"id":"kp","name":"Koen","decision":"allow","reusable":false,"include":[{"email":{"email":"linear@kmverburg.nl"}}]}]}' > "$STATE/access"
+run
+check "replace: exit ok" 0 "$(count '^exit' "$t/out.txt")"
+check "replace: no second Access app" 0 "$(grep -c '^POST https://api.cloudflare.*access/apps' "$CURL_LOG" || true)"
+check "replace: app now lists only the standard policy" 1 "$(grep -c '^PUT https://api.cloudflare.*access/apps/app-n.*"policies":\["pol1"\]' "$CURL_LOG")"
+check "replace: the app-specific policy is deleted" 1 "$(grep -c '^DELETE https://api.cloudflare.*access/apps/app-n/policies/kp' "$CURL_LOG")"
+check "replace: attached first, deleted after" "PUT DELETE" "$(grep '^\(PUT\|DELETE\) https://api.cloudflare' "$CURL_LOG" | cut -d' ' -f1 | tr '\n' ' ' | sed 's/ $//')"
+
 # Cloudflare answers with an error message: it is shown, with the permission.
 reset
 FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
 check "cf error: ticket not Done" 0 "$(count '"s-done"' "$CURL_LOG")"
 check "cf error: Needs Human" 1 "$(count '"s-nh"' "$CURL_LOG")"
 check "cf error: shows status and Cloudflare's message" 1 "$(last_comment | grep -c 'Could not create the Cloudflare Access application for notes.example.com: HTTP 403: Authentication error\.')"
+check "cf error: names the user token and its last 4 characters" 1 "$(last_comment | grep -c 'Token used: user token (cfut_…XYZ1)')"
 check "cf error: names the permission" 1 "$(last_comment | grep -c 'Permission needed: Cloudflare token: Account → Access: Apps and Policies → Edit')"
 
 # Cloudflare fails without a response body: the status is shown, not an empty string.
@@ -231,9 +269,20 @@ check "gh error: no guess about the cause" 0 "$(last_comment | grep -c 'does the
 reset
 FAKE_TOKEN_READ_FAIL=1 run
 check "token unreadable: run still succeeds" 0 "$(count '^exit' "$t/out.txt")"
-check "token unreadable: note names the real error and the permission" 1 "$(last_comment | grep -c 'reading the token.s permissions: HTTP 403: Unauthorized to access requested resource\. Permission needed: Cloudflare token: User → API Tokens → Read')"
+check "token unreadable: note names the real error and the permission" 1 "$(last_comment | grep -c 'reading the token.s permissions: HTTP 403: Unauthorized to access requested resource\. Token used: user token .cfut_…XYZ1.\. Permission needed: Cloudflare token: User → API Tokens → Read')"
 check "token unreadable: note lists steps not checked" 1 "$(last_comment | grep -c 'could not be checked in advance: .*Access application')"
+check "token unreadable: user token hint" 1 "$(last_comment | grep -c 'give the token \*\*User → API Tokens → Read\*\*')"
 check "token unreadable: says it once" 1 "$(last_comment | grep -c 'could not be checked in advance')"
+
+# An account token (cfat_): errors name it, and the hints say Account → API Tokens → Read.
+reset
+CLOUDFLARE_API_TOKEN=cfat_secretvalueWXYZ FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
+check "account token: error names the type and last 4" 1 "$(last_comment | grep -c 'Token used: account token (cfat_…WXYZ)')"
+check "account token: the token itself is never printed" 0 "$(grep -c 'secretvalue' "$t/out.txt" || true)"
+reset
+FAKE_TOKEN_READ_FAIL=1 CLOUDFLARE_API_TOKEN=cfat_secretvalueWXYZ run
+check "account token: unreadable-permissions hint says Account" 1 "$(last_comment | grep -c 'give the token \*\*Account → API Tokens → Read\*\*')"
+check "account token: error hint says Account, not User" 1 "$(last_comment | grep -c 'Token used: account token .cfat_…WXYZ.\. Permission needed: Cloudflare token: Account → API Tokens → Read')"
 
 # The workflow file and the docs exist.
 grep -q 'factory-new-app' "$root/.github/workflows/new-app.yml" && echo "ok   workflow listens for factory-new-app" || { echo "FAIL workflow does not listen for factory-new-app"; fail=1; }

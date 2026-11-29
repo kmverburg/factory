@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154  # perm_cf_* come from lib/cloudflare.sh
 # New app workflow (KV-90): one "New app" ticket in the Factory project creates and wires up a whole app:
 # GitHub repo (from the app starter), Linear project, Cloudflare Access login, the factory wiring PR, and the
 # ticket "Build version 1 of <name>". Every step reuses what exists, so the run can be repeated safely.
 # Usage: bash agents/new-app/run.sh [--dry-run]   (a dry run only reads, and prints what it would create)
 # Env: IDENTIFIER (the New app ticket), TICKET_DESCRIPTION, LINEAR_API_KEY, GH_TOKEN (factory app token),
 #   GITHUB_OWNER, FACTORY_REPO (name), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
-# Optional: ACCESS_EMAIL (who may log in, default FACTORY_OWNER_EMAIL), RUN_URL, GIT_BASE (where repos are cloned from
+# Optional: ACCESS_POLICY_NAME (the one Access policy of all apps, default "Factory apps"), ACCESS_POLICY_SOURCE (the app
+#   whose rules it is first copied from, default backpack), RUN_URL, GIT_BASE (where repos are cloned from
 #   and pushed to, default https://x-access-token:$GH_TOKEN@github.com), CF_API (default the Cloudflare API).
 set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -15,11 +17,11 @@ source "$here/../lib/issue-writer.sh"
 DRY=0; [ "$1" = "--dry-run" ] && DRY=1
 OWNER=${GITHUB_OWNER:?GITHUB_OWNER is not set}
 FACTORY=${FACTORY_REPO:-factory}; FACTORY=${FACTORY##*/}
-CF_API=${CF_API:-https://api.cloudflare.com/client/v4}
 GIT_BASE=${GIT_BASE:-https://x-access-token:${GH_TOKEN}@github.com}
-ACCESS_EMAIL=${ACCESS_EMAIL:-$FACTORY_OWNER_EMAIL}
 RUN_URL=${RUN_URL:-}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# shellcheck source=../lib/cloudflare.sh
+source "$here/../lib/cloudflare.sh"
 git_id=(-c user.name="factory-bot" -c user.email="factory-bot@users.noreply.github.com")
 
 created=()   # markdown lines for the final comment
@@ -78,32 +80,6 @@ repo="$OWNER/$name"
 say "New app: $name ($domain), project \"$project\", repo $repo"
 
 # --- 2. Cloudflare: can the token do what the starter's first deploy and the login need? -------------------------
-# Keeps the answer: CF_STATUS (HTTP status, 000 when there was no response), CF_BODY, CF_CURL_ERR. Succeeds on a 2xx
-# answer that does not say success:false. Never aborts the script; call it as `if cf ...`.
-CF_STATUS=000; CF_BODY=""; CF_CURL_ERR=""
-cf() { # $1 = method, $2 = path, $3 = optional JSON body.
-  local out; CF_STATUS=000; CF_BODY=""; CF_CURL_ERR=""
-  if ! out=$(curl -sS -X "$1" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"} \
-       -w '\n%{http_code}' "$CF_API$2" 2>"$work/curl.err"); then
-    CF_CURL_ERR=$(tr '\n' ' ' < "$work/curl.err" | head -c 300); return 1
-  fi
-  CF_STATUS=${out##*$'\n'}; CF_BODY=${out%$'\n'*}
-  [[ $CF_STATUS =~ ^2 ]] || return 1
-  [ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$CF_BODY" 2>/dev/null)" != false ]
-}
-# Cloudflare's real answer: "HTTP 403: <errors[].message>." plus, for permission errors, $1 (the permission).
-cf_err() {
-  local msg hint=""
-  msg=$(jq -r '[.errors[]? | (.message // empty)] | join("; ")' <<<"$CF_BODY" 2>/dev/null) || msg=""
-  if [ -z "$msg" ] && ! jq -e . >/dev/null 2>&1 <<<"$CF_BODY"; then msg=$(printf '%s' "$CF_BODY" | tr '\n' ' ' | head -c 200); fi
-  if [ "$CF_STATUS" = 000 ]; then echo "no response from Cloudflare (${CF_CURL_ERR:-curl gave no error text})."; return; fi
-  [ -n "$msg" ] || msg="no error text in the response"
-  case "$CF_STATUS" in 401|403) [ -z "$1" ] || hint=" Permission needed: $1." ;; esac
-  echo "HTTP $CF_STATUS: $msg.$hint"
-}
-perm_cf_apps="Cloudflare token: Account → Access: Apps and Policies → Edit"
-perm_cf_org="Cloudflare token: Account → Access: Organizations, Identity Providers, and Groups → Read"
-perm_cf_self="Cloudflare token: User → API Tokens → Read"
 cf_missing='[]'; cf_note=""
 if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
   cf_missing=$(jq -c . "$here/permissions.json")
@@ -119,12 +95,12 @@ else
   fi
   detail=""
   if [ -n "$tid" ]; then
-    if cf GET "$tpath"; then detail=$CF_BODY; else read_err="reading the token's permissions: $(cf_err "$perm_cf_self")"; fi
+    if cf GET "$tpath"; then detail=$CF_BODY; else read_err="reading the token's permissions: $(cf_err "$(cf_perm_self)")"; fi
   fi
   groups=$(jq -c '[.result.policies[]? | select(.effect == "allow") | .permission_groups[]?.name | ascii_downcase | sub(" edit$"; " write")] | unique' <<<"$detail" 2>/dev/null) || groups=""
   if [ -z "$groups" ] || [ "$groups" = "[]" ]; then
     steps_list=$(jq -r '[.[] | .for] | unique | join("; ")' "$here/permissions.json")
-    cf_note="The token's permissions can't be read (${read_err:-the answer listed no permissions}), so these steps could not be checked in advance: $steps_list. Each is proven when it runs, and a failure names the permission. To check them up front, give the token **User → API Tokens → Read**."
+    cf_note="The token's permissions can't be read (${read_err:-the answer listed no permissions}), so these steps could not be checked in advance: $steps_list. Each is proven when it runs, and a failure names the permission. To check them up front, give the token **$(cf_perm_self | sed 's/^Cloudflare token: //')**."
   else
     cf_missing=$(jq -c --argjson g "$groups" '[.[] | select((.permission | ascii_downcase | sub(" edit$"; " write")) as $p | ($g | index($p)) == null)]' "$here/permissions.json")
   fi
@@ -188,22 +164,33 @@ fi
 # --- 4. Cloudflare Access --------------------------------------------------------------------------------------
 access_note=""
 if [ "$DRY" = 1 ]; then
-  would "create a Cloudflare Access application for \`$domain\` that lets $ACCESS_EMAIL in (or reuse the existing one)"
+  would "create a Cloudflare Access application for \`$domain\` with the standard policy \"$ACCESS_POLICY_NAME\" (created from the rules of the app matching \"$ACCESS_POLICY_SOURCE\" if it doesn't exist yet), or reuse the existing application and replace its app-specific policy with it"
 elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
-  apps=""; aud=""; list_failed=0
+  apps=""; aud=""; list_failed=0; existing=""
   if cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps?per_page=100"; then apps=$CF_BODY
   else list_failed=1; step_fail "Could not list the Cloudflare Access applications: $(cf_err "$perm_cf_apps")"; fi
-  aud=$(jq -r --arg d "$domain" '[.result[]? | select(.domain == $d)][0].aud // empty' <<<"$apps" 2>/dev/null) || aud=""
-  if [ -z "$aud" ] && [ "$list_failed" = 0 ]; then
-    body=$(jq -nc --arg d "$domain" --arg n "$name" --arg e "$ACCESS_EMAIL" '{name: $n, domain: $d, type: "self_hosted", session_duration: "24h",
-      policies: [{name: "Koen", decision: "allow", include: [{email: {email: $e}}]}]}')
+  existing=$(jq -c --arg d "$domain" '[.result[]? | select(.domain == $d)][0] // empty' <<<"$apps" 2>/dev/null) || existing=""
+  aud=$(jq -r '.aud // empty' <<<"$existing" 2>/dev/null) || aud=""
+  policy_ok=0
+  if [ "$list_failed" = 0 ]; then
+    # The standard policy first (created from the source app's rules if it doesn't exist), then the application uses it.
+    if cf_ensure_policy "$(jq -c '.result // []' <<<"$apps")"; then
+      policy_ok=1
+      [ "$POLICY_NOTE" != created ] || step_done "Reusable Cloudflare Access policy \"$ACCESS_POLICY_NAME\" (created from the rules of the app matching \"$ACCESS_POLICY_SOURCE\")"
+    else step_fail "$POLICY_ERR"; aud=""; fi
+  fi
+  if [ "$policy_ok" = 1 ] && [ -z "$aud" ]; then
+    body=$(jq -nc --arg d "$domain" --arg n "$name" --arg p "$POLICY_ID" '{name: $n, domain: $d, type: "self_hosted", session_duration: "24h", policies: [$p]}')
     res=""; cf POST "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" "$body" && res=$CF_BODY || true
     aud=$(jq -r '.result.aud // empty' <<<"$res" 2>/dev/null) || aud=""
     if [ -n "$aud" ]; then access_note="created"
     else
-      step_fail "Could not create the Cloudflare Access application for $domain: $([ -n "$res" ] && echo "HTTP $CF_STATUS: the answer had no audience tag." || cf_err "$perm_cf_apps")"
+      step_fail "Could not create the Cloudflare Access application for $domain: $([ -n "$res" ] && echo "HTTP $CF_STATUS: the answer had no audience tag. Token used: $(cf_token_desc)." || cf_err "$perm_cf_apps")"
     fi
-  elif [ -n "$aud" ]; then access_note="reused"; fi
+  elif [ "$policy_ok" = 1 ]; then
+    if cf_attach_policy "$existing" "$POLICY_ID" replace; then access_note="reused, $ATTACH_NOTE"
+    else step_fail "$ATTACH_ERR"; aud=""; fi
+  fi
   if [ -n "$aud" ]; then
     org=""; team=""
     if cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations"; then org=$CF_BODY
@@ -213,7 +200,7 @@ elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
     [ -n "$team" ] || aud=""
   fi
   if [ -n "$aud" ]; then
-    step_done "Cloudflare Access application for \`$domain\` ($access_note), login for $ACCESS_EMAIL"
+    step_done "Cloudflare Access application for \`$domain\` ($access_note), login policy \"$ACCESS_POLICY_NAME\""
     if [ -f "$work/appdir" ]; then
       # Fill the two values into wrangler.toml, [vars] and [previews.vars] (the preview hostname needs its own Access app later).
       sed -i -e "s|^ACCESS_TEAM_DOMAIN = \"\"|ACCESS_TEAM_DOMAIN = \"$team\"|" -e "s|^ACCESS_AUD = \"\"|ACCESS_AUD = \"$aud\"|" "$(cat "$work/appdir")/wrangler.toml"

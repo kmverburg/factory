@@ -37,6 +37,7 @@ run_checks() {
     while IFS=$'\t' read -r repo project worker; do
       check_github "$repo"
       check_cloudflare "$repo" "$worker"
+      check_access "$repo"
       check_linear_links "$repo" "$project"
     done < <(list_repos)
   else

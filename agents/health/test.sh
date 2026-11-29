@@ -55,6 +55,8 @@ case "$url" in
   */health) reply 200 '{"ok":true}' ;;
   *"/health?deep=1") if [ -n "$RELAY_BAD" ]; then reply 503 '{"ok":false,"github":401,"linear":200,"repos":{}}'; else reply 200 '{"ok":true}'; fi ;;
   *tokens/verify) reply 200 '{"result":{"status":"active"}}' ;;
+  */access/apps*) if [ -n "$ACCESS_APP_NONE" ]; then reply 200 '{"result":[]}'; else reply 200 "{\"result\":[{\"id\":\"a1\",\"name\":\"Backpack\",\"domain\":\"backpack.example.com\",\"policies\":[${ACCESS_APP_POLICY:-\"pol-std\"}]}]}"; fi ;;
+  */access/policies*) if [ -n "$ACCESS_POLICY_NONE" ]; then reply 200 '{"result":[]}'; else reply 200 '{"result":[{"id":"pol-std","name":"Factory apps"},{"id":"pol-x","name":"Koen"}]}'; fi ;;
   */workers/scripts*) reply 200 '{"result":[{"id":"backpack","tag":"tb"},{"id":"factory","tag":"tf"}]}' ;;
   */triggers) reply 200 '{"result":[{"id":"t"}]}' ;;
   https://api.linear.app/graphql)
@@ -86,7 +88,7 @@ fcount() { tr '\n' ' ' < "$CURL_LOG" | grep -oP -- "$1" | wc -l | tr -d ' '; }
 mutations() { count "$1" "$CURL_LOG"; }
 
 run
-check "healthy: no failures" "0 of 16 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
+check "healthy: no failures" "0 of 17 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
 check "healthy: no tickets" 0 "$(mutations issueCreate)"
 check "healthy: exit code 0" 0 "$(count '^exit' "$tmp/out.txt")"
 
@@ -142,6 +144,22 @@ check "apps: a workflow-prefixed check job counts" 0 "$(count 'FAIL  cloudflare-
 echo '[{"project":"Backpack","repo":"backpack","worker":"backpack"}]' > "$tmp/apps-nocf.json"
 APPS_FILE="$tmp/apps-nocf.json" run --dry-run
 check "apps: without a cloudflare setting an app needs Workers Builds" 1 "$(count 'FAIL  cloudflare-backpack' "$tmp/out.txt")"
+
+# Access: every app's Access application must use the standard policy.
+CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access: the standard policy is attached: passes" 1 "$(count 'ok    access-backpack' "$tmp/out.txt")"
+check "access: the factory itself has no login check" 0 "$(count 'access-factory' "$tmp/out.txt")"
+ACCESS_APP_POLICY='"pol-x"' CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access: an app-specific policy only: fails" 1 "$(count 'FAIL  access-backpack' "$tmp/out.txt")"
+check "access: the message names the policy" 1 "$(count 'does not use the policy "Factory apps"' "$tmp/out.txt")"
+ACCESS_POLICY_NONE=1 CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access: no standard policy at all: fails" 1 "$(count 'reusable Access policy "Factory apps" does not exist' "$tmp/out.txt")"
+ACCESS_POLICY_NAME="Everyone" CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access: the policy name is a setting" 1 "$(count 'reusable Access policy "Everyone" does not exist' "$tmp/out.txt")"
+ACCESS_APP_NONE=1 CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access: no application for the app: nothing to judge" 0 "$(count 'FAIL  access-' "$tmp/out.txt")"
+CLOUDFLARE_API_TOKEN='' run --dry-run
+check "access: no token: skipped" 0 "$(count 'access-backpack' "$tmp/out.txt")"
 
 RELAY_BAD=1 run
 check "relay: invalid GitHub token becomes a ticket" 1 "$(count 'Factory health: the relay is not healthy' "$CURL_LOG")"
