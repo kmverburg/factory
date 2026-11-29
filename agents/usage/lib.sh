@@ -7,12 +7,26 @@ USAGE_LIB_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 usage_dir() { echo "${USAGE_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/factory-usage}"; }
 
-# $1 = record JSON. Sends it to Foreman when FOREMAN_URL and FOREMAN_INGEST_SECRET are both set; otherwise does nothing.
+# $1 = record JSON. Sends it to Foreman when FOREMAN_URL and FOREMAN_INGEST_SECRET are both set. Anything but a 2xx answer is
+# a warning (a redirect to a login page, 401 and 403 included); redirects are never followed, so the secret only goes to
+# FOREMAN_URL. Without the settings the run says so once (a marker file in the usage directory), on stderr because usage_run
+# callers capture stdout.
 usage_send() {
-  [ -n "$FOREMAN_URL" ] && [ -n "$FOREMAN_INGEST_SECRET" ] || return 0
-  if ! curl -fsS --max-time 10 -o /dev/null -X POST "${FOREMAN_URL%/}/api/usage" \
-      -H "Authorization: Bearer $FOREMAN_INGEST_SECRET" -H "Content-Type: application/json" --data "$1" 2>/dev/null; then
-    echo "::warning::Could not send the usage record to Foreman"
+  local code dir flag
+  if [ -z "$FOREMAN_URL" ] || [ -z "$FOREMAN_INGEST_SECRET" ]; then
+    dir=$(usage_dir); flag="$dir/.send-skipped"
+    if [ ! -e "$flag" ]; then
+      echo "::notice::Usage is not sent to Foreman: FOREMAN_URL / FOREMAN_INGEST_SECRET not set" >&2
+      mkdir -p "$dir" 2>/dev/null && : > "$flag" 2>/dev/null || true
+    fi
+    return 0
+  fi
+  # The secret goes to curl through stdin, not the command line.
+  if ! code=$(printf 'header = "Authorization: Bearer %s"\n' "$FOREMAN_INGEST_SECRET" | curl -sS --max-time 10 -K - -o /dev/null -w '%{http_code}' \
+      -X POST "${FOREMAN_URL%/}/api/usage" -H "Content-Type: application/json" --data "$1" 2>/dev/null); then
+    echo "::warning::Could not send the usage record to Foreman (no answer)"
+  elif ! [[ $code =~ ^2[0-9][0-9]$ ]]; then
+    echo "::warning::Foreman answered HTTP $code instead of 2xx; the usage record was not stored. A 3xx or 403 usually means Cloudflare Access is in front of /api/usage (docs/usage.md)"
   fi
   return 0
 }

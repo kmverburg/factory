@@ -32,7 +32,7 @@ else
 fi
 
 for a in "$@"; do
-  app=$(jq -c --arg s "$a" '[.[] | select(((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase)))][0] // empty' <<<"$apps")
+  app=$(jq -c --arg s "$a" '[.[] | select(((.domain // "") | contains("/") | not) and (((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase))))][0] // empty' <<<"$apps")
   if [ -z "$app" ]; then echo "::warning::$a: no Access application matches"; fail=1; continue; fi
   label="$a ($(jq -r '.domain // .name' <<<"$app"))"
   if [ "$DRY" = 1 ]; then echo "dry run: would attach \"$ACCESS_POLICY_NAME\" to $label"; continue; fi

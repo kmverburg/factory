@@ -52,6 +52,7 @@ done
 echo "$url $data" >> "$CURL_LOG"
 reply() { if [ -n "$out" ]; then echo "$2" > "$out"; printf '%s' "$1"; else echo "$2"; fi; }
 case "$url" in
+  https://foreman.test/api/usage) reply "${PUBLIC_CODE:-401}" '{"error":"unauthorized"}' ;;
   */health) reply 200 '{"ok":true}' ;;
   *"/health?deep=1") if [ -n "$RELAY_BAD" ]; then reply 503 '{"ok":false,"github":401,"linear":200,"repos":{}}'; else reply 200 '{"ok":true}'; fi ;;
   *tokens/verify) reply 200 '{"result":{"status":"active"}}' ;;
@@ -81,6 +82,7 @@ export PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" CURL_LOG="$tmp/curl.log" TPL="
 export FACTORY_REPO=o/factory WRANGLER_CONFIG="$tmp/wrangler.jsonc" APPS_FILE="$tmp/apps.json" RELAY_URL=https://relay.test HEALTH_TODAY=2026-01-02
 export LINEAR_API_KEY=lin_api_SECRETSECRETSECRETSECRET1234 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-SECRETSECRETSECRETSECRETSECRETSECRET
 export CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef CLOUDFLARE_API_TOKEN=cfsecretcfsecretcfsecretcfsecret1 CLOUDFLARE_BUILDS_TOKEN=cfsecretcfsecretcfsecretcfsecret2 CLOUDFLARE_OBSERVABILITY_TOKEN=cfsecretcfsecretcfsecretcfsecret3
+export FOREMAN_URL=https://foreman.test FOREMAN_INGEST_SECRET=foremansecretforemansecret
 export HEALTH_CHECK_SECRET=healthsecrethealthsecret FACTORY_APP_ID=123 FACTORY_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----" APP_TOKEN_OUTCOME=success
 run() { : > "$GH_LOG"; : > "$CURL_LOG"; bash "$here/health.sh" "$@" > "$tmp/out.txt" 2>&1 || echo "exit $?" >> "$tmp/out.txt"; }
 
@@ -88,7 +90,7 @@ fcount() { tr '\n' ' ' < "$CURL_LOG" | grep -oP -- "$1" | wc -l | tr -d ' '; }
 mutations() { count "$1" "$CURL_LOG"; }
 
 run
-check "healthy: no failures" "0 of 17 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
+check "healthy: no failures" "0 of 19 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
 check "healthy: no tickets" 0 "$(mutations issueCreate)"
 check "healthy: exit code 0" 0 "$(count '^exit' "$tmp/out.txt")"
 
@@ -161,6 +163,27 @@ check "access: no application for the app: nothing to judge" 0 "$(count 'FAIL  a
 CLOUDFLARE_API_TOKEN='' run --dry-run
 check "access: no token: skipped" 0 "$(count 'access-backpack' "$tmp/out.txt")"
 
+# Foreman: the public route must answer 401 from the Worker (a wrong secret), never redirect or 403 (Access).
+run --dry-run
+check "public route: 401 from the Worker passes" 1 "$(count 'ok    public-foreman' "$tmp/out.txt")"
+check "public route: a POST goes to /api/usage" 1 "$(count 'foreman.test/api/usage' "$CURL_LOG")"
+check "public route: the settings pass" 1 "$(count 'ok    secret-foreman' "$tmp/out.txt")"
+for c in 302 403; do
+  PUBLIC_CODE=$c run --dry-run
+  check "public route: HTTP $c fails" 1 "$(count 'FAIL  public-foreman' "$tmp/out.txt")"
+  check "public route: HTTP $c is called behind Access" 1 "$(count "Foreman's ingest route is behind Access" "$tmp/out.txt")"
+  check "public route: HTTP $c names the status" 1 "$(count "answered HTTP $c instead of 401" "$tmp/out.txt")"
+done
+PUBLIC_CODE=500 run --dry-run
+check "public route: HTTP 500 fails, but not as Access" 1 "$(count "Foreman's ingest route does not answer as expected" "$tmp/out.txt")"
+PUBLIC_CODE=302 run
+check "public route: a failure becomes a ticket" 1 "$(count "Factory health: Foreman's ingest route is behind Access" "$CURL_LOG")"
+FOREMAN_URL='' run --dry-run
+check "settings: a missing FOREMAN_URL is reported by name" 1 "$(count 'FOREMAN_URL. is not set' "$tmp/out.txt")"
+check "settings: without the URL the route is not judged" 0 "$(count 'public-foreman' "$tmp/out.txt")"
+FOREMAN_INGEST_SECRET='' run --dry-run
+check "settings: a missing FOREMAN_INGEST_SECRET is reported by name" 1 "$(count 'FOREMAN_INGEST_SECRET. is not set' "$tmp/out.txt")"
+
 RELAY_BAD=1 run
 check "relay: invalid GitHub token becomes a ticket" 1 "$(count 'Factory health: the relay is not healthy' "$CURL_LOG")"
 LINEAR_API_KEY=short run --dry-run
@@ -175,7 +198,7 @@ check "no GitHub token: GitHub checks are skipped, not failed" 0 "$(count 'FAIL 
 # No secret value is ever printed.
 run --dry-run
 secrets_found=0
-for v in "$LINEAR_API_KEY" "$CLAUDE_CODE_OAUTH_TOKEN" "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_BUILDS_TOKEN" "$HEALTH_CHECK_SECRET" "$GH_TOKEN"; do
+for v in "$LINEAR_API_KEY" "$CLAUDE_CODE_OAUTH_TOKEN" "$CLOUDFLARE_API_TOKEN" "$CLOUDFLARE_BUILDS_TOKEN" "$HEALTH_CHECK_SECRET" "$GH_TOKEN" "$FOREMAN_INGEST_SECRET"; do
   secrets_found=$((secrets_found + $({ grep -cF "$v" "$tmp/out.txt" "$CURL_LOG" "$GH_LOG" || true; } | awk -F: '{s += $2} END {print s + 0}')))
 done
 check "secrets: no value appears in output or in the recorded requests" 0 "$secrets_found"

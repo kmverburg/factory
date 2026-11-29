@@ -161,10 +161,16 @@ else
   fi
 fi
 
+# The public paths of this app (agents/access/public-paths.json, keyed by a part of the app's name or domain).
+public_paths() {
+  jq -r --arg n "$name" --arg d "$domain" 'to_entries[] | select(.key as $k | ($n | ascii_downcase | contains($k | ascii_downcase)) or ($d | ascii_downcase | contains($k | ascii_downcase))) | .value[]' "${PUBLIC_PATHS_FILE:-$here/../access/public-paths.json}"
+}
+
 # --- 4. Cloudflare Access --------------------------------------------------------------------------------------
 access_note=""
 if [ "$DRY" = 1 ]; then
   would "create a Cloudflare Access application for \`$domain\` with the standard policy \"$ACCESS_POLICY_NAME\" (created from the rules of the app matching \"$ACCESS_POLICY_SOURCE\" if it doesn't exist yet), or reuse the existing application and replace its app-specific policy with it"
+  while read -r path; do [ -z "$path" ] || would "make \`$domain$path\` public: a path-scoped Cloudflare Access application with a Bypass policy for everyone (agents/access/public-paths.json), or reuse it"; done < <(public_paths)
 elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
   apps=""; aud=""; list_failed=0; existing=""
   if cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps?per_page=100"; then apps=$CF_BODY
@@ -201,6 +207,13 @@ elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
   fi
   if [ -n "$aud" ]; then
     step_done "Cloudflare Access application for \`$domain\` ($access_note), login policy \"$ACCESS_POLICY_NAME\""
+    # The routes that must stay public (agents/access/public-paths.json): their own Bypass application, next to the login one.
+    while read -r path; do
+      [ -n "$path" ] || continue
+      if cf_ensure_public_path "$(jq -c '.result // []' <<<"$apps")" "$domain$path" "$name public route $path" ""; then
+        step_done "Public route \`$domain$path\` ($PUBLIC_NOTE): a Cloudflare Access application with a Bypass policy for everyone"
+      else step_fail "$PUBLIC_ERR"; fi
+    done < <(public_paths)
     if [ -f "$work/appdir" ]; then
       # Fill the two values into wrangler.toml, [vars] and [previews.vars] (the preview hostname needs its own Access app later).
       sed -i -e "s|^ACCESS_TEAM_DOMAIN = \"\"|ACCESS_TEAM_DOMAIN = \"$team\"|" -e "s|^ACCESS_AUD = \"\"|ACCESS_AUD = \"$aud\"|" "$(cat "$work/appdir")/wrangler.toml"

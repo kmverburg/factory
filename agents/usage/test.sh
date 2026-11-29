@@ -13,7 +13,9 @@ mkdir -p "$RUNNER_TEMP"
 cat > "$tmp/bin/curl" <<'C'
 #!/usr/bin/env bash
 echo "$*" >> "$CURL_LOG"
-[ -z "$CURL_FAIL" ]
+case " $* " in *" -K - "*) cat >> "$CURL_LOG" ;; esac
+[ -z "$CURL_FAIL" ] || exit 7
+case " $* " in *" -w "*) printf '%s' "${CURL_CODE:-200}" ;; esac
 C
 chmod +x "$tmp/bin/curl"
 export CURL_LOG="$tmp/curl.log"; : > "$CURL_LOG"
@@ -44,18 +46,35 @@ check "fallback cost" 6.6 "$(jq '.[1].cost_usd' "$USAGE_DIR/records.json")"
 check "fallback cost source" "price table" "$(jq -r '.[1].cost_source' "$USAGE_DIR/records.json")"
 check "two records in one file" 2 "$(jq length "$USAGE_DIR/records.json")"
 
-# 3. Sending is skipped silently without the settings, and a failed send only warns
+# 3. Sending: missing settings are said once, every non-2xx answer warns (curl does not follow redirects, so a 302 stays a 302)
+rm -f "$USAGE_DIR/.send-skipped"
+out=$(usage_send '{"a":1}' 2>&1); rc=$?
+check "missing settings: says so" 1 "$(grep -c 'Usage is not sent to Foreman: FOREMAN_URL / FOREMAN_INGEST_SECRET not set' <<<"$out")"
+check "missing settings: returns 0" 0 "$rc"
+out=$(usage_send '{"a":1}' 2>&1)
+check "missing settings: says so only once" 0 "$(grep -c 'not sent to Foreman' <<<"$out")"
 check "nothing sent without settings" 0 "$(wc -l < "$CURL_LOG" | tr -d ' ')"
+rm -f "$USAGE_DIR/.send-skipped"; : > "$CURL_LOG"; out=$(FOREMAN_URL=https://f.example usage_send '{"a":1}' 2>&1)
+check "only one setting: skipped, and said" 1 "$(grep -c 'not sent to Foreman' <<<"$out")"
+check "only one setting: nothing sent" 0 "$(wc -l < "$CURL_LOG" | tr -d ' ')"
+: > "$CURL_LOG"
 out=$(FOREMAN_URL=https://f.example FOREMAN_INGEST_SECRET=s3 usage_send '{"a":1}'); rc=$?
-check "send with settings: curl called once" 1 "$(wc -l < "$CURL_LOG" | tr -d ' ')"
+check "2xx: no warning" 0 "$(grep -c '::warning::' <<<"$out")"
+check "2xx: returns 0" 0 "$rc"
 check "send posts to /api/usage" 1 "$(grep -c 'https://f.example/api/usage' "$CURL_LOG")"
 check "send uses the bearer token" 1 "$(grep -c 'Bearer s3' "$CURL_LOG")"
+check "send never follows redirects" 0 "$(grep -c -- ' -L\| --location' "$CURL_LOG")"
+check "the secret is not on the command line" 0 "$(grep -v 'header = ' "$CURL_LOG" | grep -c s3)"
+for c in 302 401 403 500; do
+  out=$(CURL_CODE=$c FOREMAN_URL=https://f.example FOREMAN_INGEST_SECRET=s3 usage_send '{"a":1}'); rc=$?
+  check "HTTP $c: warns with the status" 1 "$(grep -c "::warning::Foreman answered HTTP $c" <<<"$out")"
+  check "HTTP $c: returns 0" 0 "$rc"
+  check "HTTP $c: doesn't leak the secret" 0 "$(grep -c s3 <<<"$out")"
+done
 out=$(CURL_FAIL=1 FOREMAN_URL=https://f.example FOREMAN_INGEST_SECRET=s3 usage_send '{"a":1}'); rc=$?
-check "failed send returns 0" 0 "$rc"
-check "failed send warns without the secret" 1 "$(grep -c '::warning::' <<<"$out")"
-check "failed send doesn't leak the secret" 0 "$(grep -c s3 <<<"$out")"
-: > "$CURL_LOG"; FOREMAN_URL=https://f.example usage_send '{"a":1}'
-check "only one setting: skipped" 0 "$(wc -l < "$CURL_LOG" | tr -d ' ')"
+check "no answer: returns 0" 0 "$rc"
+check "no answer: warns without the secret" 1 "$(grep -c '::warning::Could not send' <<<"$out")"
+check "no answer: doesn't leak the secret" 0 "$(grep -c s3 <<<"$out")"
 
 # 4. Recording never fails: a missing or broken summary is only a notice or warning
 echo 'not json' > "$tmp/bad.json"

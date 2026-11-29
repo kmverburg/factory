@@ -237,7 +237,7 @@ check_access() {
   if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then echo "skipped the Access policy of $repo: no Cloudflare token" >&2; return 0; fi
   res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/apps?per_page=100"); code=${res%%$'\t'*}; file=${res#*$'\t'}
   if [ "$code" != 200 ]; then echo "skipped the Access policy of $repo: Cloudflare did not list the Access applications (HTTP $code; the token may lack Access: Apps and Policies: Read)" >&2; return 0; fi
-  app=$(jq -c --arg s "$name" '[.result[]? | select(((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase)))][0] // empty' "$file" 2>/dev/null)
+  app=$(jq -c --arg s "$name" '[.result[]? | select(((.domain // "") | contains("/") | not) and (((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase))))][0] // empty' "$file" 2>/dev/null)
   if [ -z "$app" ]; then echo "skipped the Access policy of $repo: no Access application matches \"$name\"" >&2; return 0; fi
   res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/policies?per_page=100"); code=${res%%$'\t'*}; file=${res#*$'\t'}
   if [ "$code" != 200 ]; then echo "skipped the Access policy of $repo: Cloudflare did not list the Access policies (HTTP $code)" >&2; return 0; fi
@@ -249,6 +249,42 @@ check_access() {
   fi
   finish "access-${name}" "Access policy of ${name} is not the standard one" \
     "Run \`bash agents/access/apply.sh $name\` (docs/new-app.md, Standard login policy) or attach \"$policy\" in Cloudflare Zero Trust → Access → Applications → the app → Policies."
+}
+
+# ---------- Foreman ----------
+
+# FOREMAN_URL and FOREMAN_INGEST_SECRET must exist for the workflows that send usage records (agents/usage/lib.sh).
+# Only their presence and shape are checked; nothing is printed.
+check_foreman_settings() {
+  secret_format FOREMAN_URL "${FOREMAN_URL:-}" '^https://[^[:space:]]+$' || true
+  secret_format FOREMAN_INGEST_SECRET "${FOREMAN_INGEST_SECRET:-}" '^[^[:space:]]+$' || true
+  finish secret-foreman "secret FOREMAN_URL / FOREMAN_INGEST_SECRET is missing or invalid" \
+    "Set both in Infisical (project \`factory\`, environment \`prod\`, \`/shared\`) and let the sync copy them to GitHub; without them no usage reaches Foreman (docs/usage.md)."
+}
+
+# The public routes of agents/access/public-paths.json must reach the app, not Cloudflare Access: a POST with a deliberately
+# wrong secret has to be answered by the Worker with 401. A redirect (the Access login) or 403 means Access is in front.
+# The app's address is the setting <KEY>_URL (FOREMAN_URL for foreman). Redirects are never followed.
+check_public_paths() {
+  local key path var base code access title file="${PUBLIC_PATHS_FILE:-$ROOT/agents/access/public-paths.json}" name
+  while IFS= read -r key; do
+    var="${key^^}_URL"; base=${!var:-}; access=0
+    if [ -z "$base" ]; then skip "public routes of $key" "no $var"; continue; fi
+    name="$(tr '[:lower:]' '[:upper:]' <<<"${key:0:1}")${key:1}"
+    while IFS= read -r path; do
+      code=$(printf 'header = "Authorization: Bearer %s"\n' "wrong-secret-from-the-health-check" | curl -sS --max-time 30 -K - -o /dev/null -w '%{http_code}' \
+        -X POST -H "Content-Type: application/json" --data '{}' "${base%/}$path" 2>/dev/null) || code=0
+      case "$code" in
+        401) ;;
+        3??|403) access=1; problem "\`POST $path\` with a wrong secret answered HTTP $code instead of 401 from the Worker: Cloudflare Access is in front of the route, so the factory's requests never arrive." ;;
+        0|000) problem "\`POST $path\` of $name got no answer." ;;
+        *) problem "\`POST $path\` with a wrong secret answered HTTP $code instead of 401." ;;
+      esac
+    done < <(jq -r --arg k "$key" '.[$k][]' "$file")
+    if [ "$access" = 1 ]; then title="$name's ingest route is behind Access"; else title="$name's ingest route does not answer as expected"; fi
+    finish "public-$key" "$title" \
+      "Run the Access workflow (\`.github/workflows/access.yml\`, dry run first) or \`bash agents/access/public.sh\`: it creates a path-scoped Access application with a Bypass policy for the route (docs/new-app.md, Public routes)."
+  done < <(jq -r 'keys[]' "$file")
 }
 
 # ---------- Linear links ----------

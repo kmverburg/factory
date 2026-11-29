@@ -41,8 +41,17 @@ run: `agents/usage/lib.sh` turns every problem into a warning.
 ## Foreman
 
 When the settings `FOREMAN_URL` and `FOREMAN_INGEST_SECRET` are present (repo or org secrets), every record is also sent
-with `POST <FOREMAN_URL>/api/usage` and the secret as a bearer token. Without them this is skipped silently; a failed send
-is a warning. To send the history once (about the last 90 days of artifacts):
+with `POST <FOREMAN_URL>/api/usage` and the secret as a bearer token. The sender checks the HTTP status of every send and
+warns on anything but 2xx ("Foreman answered HTTP 302 …"); it never follows redirects, so the secret only goes to
+`FOREMAN_URL`. Without the settings the run says so once ("Usage is not sent to Foreman: FOREMAN_URL /
+FOREMAN_INGEST_SECRET not set"), so a missing secret can't stay hidden.
+
+**The public route:** `/api/usage` is the only route of Foreman outside the Cloudflare login. Access would otherwise answer
+the POST with a login redirect (302) or 403 before it reaches the Worker. `agents/access/public-paths.json` lists it, and
+`agents/access/public.sh` (run by the Access workflow, and by the new-app workflow for new apps) creates a path-scoped
+Access application with a Bypass policy for it, see [new apps](new-app.md#public-routes). The daily health check POSTs a
+wrong secret to the route and expects 401 from the Worker; a redirect or 403 files a ticket. It also checks that both
+settings exist. If sends warn about 302 or 403: start the Access workflow (dry run first). To send the history once (about the last 90 days of artifacts):
 
 ```
 FOREMAN_URL=… FOREMAN_INGEST_SECRET=… GH_TOKEN=… bash agents/usage/backfill.sh [owner/repo …]
