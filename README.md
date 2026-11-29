@@ -32,6 +32,7 @@ app repo: factory.yml → build.yml (builder agent) → opens PR, issue → "Age
 | `agents/lib/issue-writer.sh`, `agents/issue-writer/` | The issue writer: the one way tickets are created, and rough notes from Koen become proper tickets, see [docs/issue-writer.md](docs/issue-writer.md) |
 | `.github/workflows/issue-writer.yml` | Rewrites rough notes in Triage into proper tickets |
 | `templates/app-repo/` | The two files every app repo needs |
+| `templates/app-starter/` | A ready-made starter app (Worker, tests, CI, login, logging, previews, factory caller), filled in by `agents/app-starter/fill.sh`, see [docs/app-starter.md](docs/app-starter.md) |
 | `templates/linear-issue-template.md` | Paste into Linear as your issue template |
 
 ## Setup (in this order)
