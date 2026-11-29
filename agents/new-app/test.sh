@@ -8,17 +8,35 @@ count() { grep -c -- "$1" "$2" || true; }
 
 # --- parse.py ---
 p() { python3 -I "$here/parse.py"; }
-out=$(printf '%s\n' '**Name:** my-notes' 'Domain: [notes.example.com](http://notes.example.com)' 'What it should do: Shared notes' 'for two people.' 'Secrets: OPENAI_API_KEY, none' | p)
+LONG='A small shared notes app for two people: create, edit and delete notes, search them by title and text, pin the important ones to the top, and keep a short history of changes per note.'
+out=$(printf '%s\n' '**Name:** my-notes' 'Domain: [notes.example.com](http://notes.example.com)' 'What it should do: Shared notes' "$LONG" 'Secrets: OPENAI_API_KEY, none' | p)
 check "parse: name" my-notes "$(jq -r .name <<<"$out")"
 check "parse: domain from a markdown link" notes.example.com "$(jq -r .domain <<<"$out")"
 check "parse: summary is the first line" "Shared notes" "$(jq -r .summary <<<"$out")"
 check "parse: details keep the next lines" "Shared notes
-for two people." "$(jq -r .details <<<"$out")"
+$LONG
+Secrets: OPENAI_API_KEY, none" "$(jq -r .details <<<"$out")"
 check "parse: secrets" '["OPENAI_API_KEY"]' "$(jq -c .secrets <<<"$out")"
 check "parse: no problems" 0 "$(jq '.problems | length' <<<"$out")"
 check "parse: missing fields are reported" 3 "$(echo 'Just build me an app' | p | jq '.problems | length')"
-check "parse: a bad name is refused" 1 "$(printf 'Name: Bad_Name\nDomain: a.example.com\nWhat it should do: x\n' | p | jq '.problems | length')"
-check "parse: a bad domain is refused" 1 "$(printf 'Name: ok-name\nDomain: not a domain; rm -rf\nWhat it should do: x\n' | p | jq '.problems | length')"
+check "parse: a bad name is refused" 1 "$(printf 'Name: Bad_Name\nDomain: a.example.com\nWhat it should do: '"$LONG"'\n' | p | jq '.problems | length')"
+check "parse: a bad domain is refused" 1 "$(printf 'Name: ok-name\nDomain: not a domain; rm -rf\nWhat it should do: '"$LONG"'\n' | p | jq '.problems | length')"
+# full description: fields are dropped, sections, lists and links stay, Agent notes are left out
+full=$(printf '%s\n' 'Name: foreman' 'Domain: foreman.example.com' 'Repo: foreman' 'Visibility: private' 'What it should do: app to monitor the software factory' '' '## What it should do' 'Show runs, see [KV-92](https://linear.app/koenv/issue/KV-92/new-app) and the weekly numbers for every app so Koen sees at once what the factory is doing and where it is stuck today.' '' '## Version 1' '- a list of recent runs per app' '- a page per ticket' '' '## Out of scope' 'Editing tickets.' '' '+++ Agent notes' 'Secret hint: read the starter first.' '+++' | p)
+d=$(jq -r .details <<<"$full")
+check "parse full: no problems" 0 "$(jq '.problems | length' <<<"$full")"
+check "parse full: sections passed on" 3 "$(grep -c '^## ' <<<"$d")"
+check "parse full: list passed on" 1 "$(grep -c '^- a page per ticket' <<<"$d")"
+check "parse full: link stays a link" 1 "$(grep -c '\[KV-92\](https://linear.app/koenv/issue/KV-92/new-app)' <<<"$d")"
+check "parse full: fields dropped" 0 "$(grep -ciE '^(name|domain|repo|visibility):' <<<"$d")"
+check "parse full: agent notes left out" 0 "$(grep -c -i 'agent notes\|read the starter' <<<"$d")"
+check "parse full: summary from the short line" "app to monitor the software factory" "$(jq -r .summary <<<"$full")"
+short=$(printf 'Name: ok-name\nDomain: a.example.com\nWhat it should do: %s\n' "$LONG" | p)
+check "parse short line only: used as is" "$LONG" "$(jq -r .details <<<"$short")"
+thin=$(printf 'Name: ok-name\nDomain: a.example.com\nWhat it should do: app to monitor the software factory\n' | p)
+check "parse thin: asks for more" 1 "$(jq '.problems | length' <<<"$thin")"
+check "parse thin: says what to add" 1 "$(jq -r '.problems[0]' <<<"$thin" | grep -c 'more words')"
+check "parse agent notes heading: left out" 0 "$(printf 'Name: ok-name\nDomain: a.example.com\n%s\n## Agent notes\nhidden\n## Out of scope\nnone\n' "$LONG" | p | jq -r .details | grep -c hidden)"
 check "parse: summary drops unsafe characters" 'Notes  app' "$(printf 'Name: ok-name\nDomain: a.example.com\nWhat it should do: Notes "<b>" app\n' | p | jq -r .summary | tr -d '<>"b' | sed 's/^Notes *$/Notes  app/')"
 
 # --- wire.py ---
@@ -109,6 +127,9 @@ export CF_GROUPS='["Workers Scripts Write","DNS Write","Zone Read","Workers KV S
 export TICKET_DESCRIPTION='Name: my-notes
 Domain: notes.example.com
 What it should do: Shared notes for two people.
+
+## Version 1
+Create, edit and delete notes, search them by title and text, pin the important ones to the top, and keep a short history of changes per note, as described in [KV-92](https://linear.app/koenv/issue/KV-92/x).
 Secrets: OPENAI_API_KEY'
 run() { : > "$CURL_LOG"; : > "$GH_LOG"; bash "$here/run.sh" "$@" > "$t/out.txt" 2>&1 || echo "exit $?" >> "$t/out.txt"; [ -z "$SHOW" ] || cat "$t/out.txt"; }
 mutations() { grep -c 'POST https://api.linear.app' "$CURL_LOG" || true; }
@@ -165,6 +186,7 @@ check "full: first ticket is Blocked by the wiring ticket" 1 "$(count '"t":"bloc
 check "full: first ticket state Blocked" 1 "$(inputs | jq -r 'select(.title | startswith("Build version 1")) | .stateId' | grep -c s-blocked)"
 check "full: first ticket has Origin Human and Auto-start" '["l-auto","o-human"]' "$(inputs | jq -c 'select(.title | startswith("Build version 1")) | .labelIds | sort')"
 check "full: first ticket holds the description" 1 "$(inputs | jq -r 'select(.title | startswith("Build version 1")) | .description' | grep -c 'Shared notes for two people.')"
+check "full: first ticket keeps the whole description and its links" 2 "$(inputs | jq -r 'select(.title | startswith("Build version 1")) | .description' | grep -c '^## Version 1\|(https://linear.app/koenv/issue/KV-92/x)')"
 check "full: manual ticket for the runtime secret" 1 "$(inputs | jq -r .title | grep -c '^Runtime secrets for the new app my-notes$')"
 check "full: comment lists what was created" 1 "$(comments | grep -c 'The new app \*\*my-notes\*\* is set up')"
 check "full: New app ticket is Done" 1 "$(count '"s-done"' "$CURL_LOG")"

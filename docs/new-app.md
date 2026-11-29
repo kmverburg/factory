@@ -8,12 +8,23 @@ Create a ticket in the **Factory** project with the label **New app** (Claude in
 ```
 Name: notes
 Domain: notes.example.com
-What it should do: Shared notes for two people. (may continue on the next lines)
+What it should do: Shared notes for two people. (optional short line; may continue on the next lines)
+Repo: notes                             (optional, not used: the repo is named after the app)
 Secrets: OPENAI_API_KEY, OTHER_KEY      (optional: runtime secrets only this app needs)
 Visibility: private                     (optional: public is the default)
 ```
 
-`Name` is lowercase letters, digits and hyphens (the repo and Worker name; the Linear project gets it in title case). A missing or invalid field makes the workflow comment what to fix and move the ticket to Needs Human; nothing is created. The text is untrusted: `agents/new-app/parse.py` checks every value against strict patterns before it is used.
+`Name` is lowercase letters, digits and hyphens (the repo and Worker name; the Linear project gets it in title case).
+
+### What to put in the ticket
+
+"Build version 1" starts from the **whole description**, so write the version-1 spec in it, in sections if you like. [KV-92](https://linear.app/koenv/issue/KV-92/new-app-foreman-the-factorys-control-room) (Foreman) is the example: the fields at the top, a short `What it should do:` line, then the sections *What it should do*, *Version 1*, *Secrets* and *Out of scope*.
+
+- Passed on as written (links to other tickets stay links): everything except the `Name`, `Domain`, `Repo` and `Visibility` lines and the **Agent notes** section (`+++ Agent notes … +++` or an `Agent notes` heading), which are left out.
+- The `What it should do:` line is optional. With more text, all of it is used; if the line is all there is, it is used as is.
+- Too thin (under about 30 words in total): the workflow comments on the New app ticket asking for more, moves it to Needs Human and creates nothing; add detail and move it back to Agent Ready.
+
+A missing or invalid field makes the workflow comment what to fix and move the ticket to Needs Human; nothing is created. The text is untrusted: `agents/new-app/parse.py` checks every value against strict patterns before it is used.
 
 ## What it creates
 | Step | What | Where |

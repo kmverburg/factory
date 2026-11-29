@@ -11,6 +11,7 @@ KEYS = {
     "what it should do": "what", "description": "what", "what": "what",
     "secrets": "secrets", "runtime secrets": "secrets", "app secrets": "secrets",
     "visibility": "visibility", "repo visibility": "visibility",
+    "repo": "repo", "repository": "repo",
 }
 
 def clean(line):
@@ -18,19 +19,34 @@ def clean(line):
     return re.sub(r"[*`<>]", "", line).strip()
 
 text = sys.stdin.read().replace("\r", "")
-# The ticket's agent notes and the like are not part of the description proper.
-fields, current = {}, None
+# Fields the workflow uses itself are dropped from the details, and so is the Agent notes section; everything else
+# (sections, lists, links) is passed on to the "Build version 1" ticket.
+fields, current, skipping, details = {}, None, None, []
 for raw in text.split("\n"):
-    line = clean(raw)
+    line, st = clean(raw), raw.strip()
+    if skipping == "plus":  # inside "+++ Agent notes" ... "+++"
+        if st == "+++": skipping = None
+        continue
+    if skipping == "heading":  # under an "Agent notes" heading, until the next heading
+        if not st.startswith("#"): continue
+        skipping = None
+    if (st.startswith("+++") or st.startswith("#")) and re.sub(r"^[#+\s]+", "", st).lower().startswith("agent notes"):
+        skipping, current = ("plus" if st.startswith("+++") else "heading"), None
+        continue
     m = re.match(r"^[-*+]?\s*([A-Za-z ]{2,25}?)\s*:\s*(.*)$", line)
     if m and m.group(1).lower() in KEYS:
         current = KEYS[m.group(1).lower()]
         fields.setdefault(current, [])
         if m.group(2): fields[current].append(m.group(2))
-    elif current == "what" or (current and line):
-        fields[current].append(line)
-    elif line.startswith("+++") or line.startswith("## "):
-        current = None
+        if current == "what":
+            if m.group(2): details.append(m.group(2))
+        elif current == "secrets":
+            details.append(re.sub(r"[<>\x00-\x08\x0b-\x1f]", "", raw).rstrip())
+        continue
+    if current in ("name", "domain", "repo", "visibility"): current = None
+    if current == "secrets" and line: fields[current].append(line)
+    if line.startswith("+++") or line.startswith("## "): current = None
+    details.append(re.sub(r"[<>\x00-\x08\x0b-\x1f]", "", raw).rstrip())
 
 problems = []
 name = (fields.get("name") or [""])[0].strip().lower()
@@ -42,10 +58,11 @@ domain = re.sub(r"^https?://", "", domain)
 if not re.match(r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$", domain):
     problems.append("Domain: a hostname such as `notes.example.com`.")
     domain = ""
-what = "\n".join(fields.get("what", [])).strip()
-if not what:
-    problems.append("What it should do: a line or more about what the app does.")
-first = next((l for l in what.split("\n") if l.strip()), "")
+what = re.sub(r"\n{3,}", "\n\n", "\n".join(details)).strip()
+if len(what.split()) < 30:
+    problems.append("What it should do: a few more words. \"Build version 1\" starts from this description, so it needs the full picture (about 30 words or more; sections like *What it should do*, *Version 1*, *Secrets* and *Out of scope* are all passed on).")
+first = next((re.sub(r"^[#>\s*-]+", "", l) for l in what.split("\n") if l.strip()), "")
+first = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", first)
 summary = re.sub(r"[\"\\<>&{}\x00-\x1f]", "", first)[:100].strip() or ""
 secrets = []
 for s in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", " ".join(fields.get("secrets", []))):
