@@ -48,4 +48,50 @@ check "dry run posts nothing" 0 "$(grep -c 'Posted' <<<"$out" || true)"
 empty=$(jq -nc --argjson n "$now" '{now: $n, issues: []}' | jq -c -f "$here/compute.jq")
 check "empty: on track" onTrack "$(jq -r .health <<<"$empty")"
 check "empty: no division by zero" null "$(jq -c .this.autonomous_pct <<<"$empty")"
+# ---- Big data: Linux refuses one command-line argument over ~128 KB ("Argument list too long"), so tickets only travel
+# through files and stdin. 300 tickets with 20 long comments each (well over 1 MB), the whole report with Linear and Claude faked.
+jq -nc '[range(0; 300) as $i | {identifier: "KV-\($i + 1)", createdAt: "2026-11-17T08:00:00.000Z", completedAt: (if $i % 2 == 0 then "2026-11-18T08:00:00.000Z" else null end),
+  labels: [{group: "Delivery", name: (if $i % 3 == 0 then "Autonomous" else "Human involved" end)}, {group: "Origin", name: "Agent"}],
+  history: [{createdAt: "2026-11-18T02:00:00.000Z", to: "Agent Ready"}],
+  comments: [range(0; 20) as $c | {createdAt: "2026-11-18T03:00:00.000Z", body: (if $c == 0 then "🔧 Reviewer asked for fixes on https://x/pull/\($i) (round 1 of 2). The builder is on it:\n\n- a" else ("Long comment \($c): " + ("lorem ipsum " * 300)) end)}]}]' > "$tmp/big-issues.json"
+check "big fixture: over 1 MB" 1 "$([ "$(wc -c < "$tmp/big-issues.json")" -gt 1000000 ] && echo 1 || echo 0)"
+check "big fixture: 300 tickets, 20 comments each" "300 20" "$(jq -r '"\(length) \(.[0].comments | length)"' "$tmp/big-issues.json")"
+echo '[]' > "$tmp/no-usage.json"
+out=$(REPORT_ISSUES_FILE="$tmp/big-issues.json" REPORT_USAGE_FILE="$tmp/no-usage.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>&1) && rc=0 || rc=$?
+check "big report: exit code" 0 "$rc"
+check "big report: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
+check "big report: reads all tickets" 1 "$(grep -c '^300 ticket(s) updated' <<<"$out" || true)"
+check "big report: prints the update" 1 "$(grep -c '^\*\*Health:' <<<"$out" || true)"
+check "big report: counts the finished tickets" 150 "$(jq -nc --argjson n "$now" --slurpfile i "$tmp/big-issues.json" '{now: $n, issues: $i[0]}' | jq -c -f "$here/compute.jq" | jq -r .this.finished)"
+# A big usage list (1000 records, ~1 MB) too.
+jq -nc '[range(0; 1000) | {run_url: "https://github.com/o/a/actions/runs/\(.)", run_id: "\(.)", agent: "build", time: "2026-11-20T10:00:00Z", ticket: "KV-1", cost_usd: 1, output_tokens: ., note: ("n" * 1000)}]' > "$tmp/big-usage.json"
+out=$(REPORT_ISSUES_FILE="$tmp/big-issues.json" REPORT_USAGE_FILE="$tmp/big-usage.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>&1) && rc=0 || rc=$?
+check "big usage list: exit code" 0 "$rc"
+check "big usage list: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
+
+# ---- Paging: fetch_issues merges pages from Linear. A fake curl serves 4 pages of 100 large tickets each (each page over
+# 300 KB, the merged list over 1.2 MB); the update goes to a fake project-update call.
+mkdir -p "$tmp/bin"
+jq -c '.[0:100] | map(. + {labels: {nodes: (.labels | map({name, parent: {name: .group}}))}, history: {nodes: (.history | map({createdAt, toState: {name: .to}}))}, comments: {nodes: .comments}})' "$tmp/big-issues.json" > "$tmp/nodes.json"
+cat > "$tmp/bin/curl" <<'CU'
+#!/usr/bin/env bash
+q=$(tr '\n' ' ' <<<"$*")
+n=$(cat "$PAGE_FILE" 2>/dev/null || echo 0)
+case "$q" in
+  *projects\(first*) echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[]},"labels":{"nodes":[]}}]}}]}}}' ;;
+  *"issues(first"*)
+    echo $((n + 1)) > "$PAGE_FILE"
+    jq -nc --argjson more "$([ "$n" -lt 3 ] && echo true || echo false)" --arg c "cursor$n" --slurpfile nodes "$NODES_FILE" '{data: {issues: {pageInfo: {hasNextPage: $more, endCursor: $c}, nodes: $nodes[0]}}}' ;;
+  *projectUpdateCreate*) echo "$q" >> "$POSTED"; echo '{"data":{"projectUpdateCreate":{"projectUpdate":{"url":"https://linear.app/update/1"}}}}' ;;
+  *) echo '{"data":{}}' ;;
+esac
+CU
+chmod +x "$tmp/bin/curl"; : > "$tmp/posted"; rm -f "$tmp/page"
+out=$(PATH="$tmp/bin:$PATH" PAGE_FILE="$tmp/page" NODES_FILE="$tmp/nodes.json" POSTED="$tmp/posted" LINEAR_API_KEY=k REPORT_USAGE_FILE="$tmp/no-usage.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" 2>&1) && rc=0 || rc=$?
+check "paging: exit code" 0 "$rc"
+check "paging: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
+check "paging: 4 pages of 100 tickets are merged" 1 "$(grep -c '^400 ticket(s) updated' <<<"$out" || true)"
+check "paging: all 4 pages were asked for" 4 "$(cat "$tmp/page")"
+check "paging: the update is posted" 1 "$(grep -c 'Posted the weekly factory report' <<<"$out" || true)"
+
 exit $fail

@@ -13,10 +13,12 @@ step "shellcheck" shellcheck -x -S warning $scripts
 # Linear comments are created only by the helpers in lib/linear.sh, which add the factory marker.
 no_direct_comments() { ! grep -n commentCreate agents/*.sh agents/*/*.sh | grep -v '^agents/ci/' | grep -v '/test[^/]*\.sh:' | grep -v '^agents/lib/linear\.sh:' | grep .; }
 step "no direct commentCreate" no_direct_comments
+# One command-line argument over ~128 KB is refused ("Argument list too long"): growing data goes through files or stdin.
+step "no growing data as a jq argument" bash agents/ci/check-argv.sh
 step "jq filters compile" bash agents/ci/check-jq.sh
 step "smoke tests (publish scripts)" bash agents/ci/smoke-test.sh
 tests=(agents/scout/test.sh agents/deps/test.sh agents/watch/test.sh agents/health/test.sh agents/health/test-stuck.sh agents/secrets/test.sh agents/lib/test.sh agents/lib/test-issue-writer.sh
-  agents/issue-writer/test.sh agents/review/test.sh agents/review/test-recheck.sh agents/review/test-learn.sh agents/sync/test.sh agents/update/test.sh agents/approve/test.sh agents/report/test.sh agents/retry/test.sh agents/build/test.sh agents/app-starter/test.sh agents/usage/test.sh agents/new-app/test.sh agents/access/test.sh)
+  agents/issue-writer/test.sh agents/review/test.sh agents/review/test-recheck.sh agents/review/test-learn.sh agents/sync/test.sh agents/update/test.sh agents/approve/test.sh agents/report/test.sh agents/retry/test.sh agents/build/test.sh agents/app-starter/test.sh agents/usage/test.sh agents/new-app/test.sh agents/access/test.sh agents/ci/test-argv.sh)
 for t in "${tests[@]}"; do step "$t" bash "$t"; done
 # A test script that isn't listed above would never run in CI.
 for t in agents/*/test*.sh; do

@@ -102,7 +102,7 @@ else
     steps_list=$(jq -r '[.[] | .for] | unique | join("; ")' "$here/permissions.json")
     cf_note="The token's permissions can't be read (${read_err:-the answer listed no permissions}), so these steps could not be checked in advance: $steps_list. Each is proven when it runs, and a failure names the permission. To check them up front, give the token **$(cf_perm_self | sed 's/^Cloudflare token: //')**."
   else
-    cf_missing=$(jq -c --argjson g "$groups" '[.[] | select((.permission | ascii_downcase | sub(" edit$"; " write")) as $p | ($g | index($p)) == null)]' "$here/permissions.json")
+    cf_missing=$(jq -c --argjson g "$groups" '[.[] | select((.permission | ascii_downcase | sub(" edit$"; " write")) as $p | ($g | index($p)) == null)]' "$here/permissions.json")  # small: the token's permission groups (a few dozen names)
   fi
 fi
 

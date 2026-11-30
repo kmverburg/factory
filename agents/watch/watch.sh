@@ -10,6 +10,8 @@
 # Optional (tests): WATCH_APPS (apps file, default agents/scout/apps.json), WATCH_NOW (epoch seconds), WATCH_FETCH
 #      (script replacing scout/fetch.sh), WATCH_GIT_BASE (clone URL base instead of GitHub).
 set -eo pipefail
+# A day of logs is megabytes; one argument over ~128 KB is refused by Linux, so events go to jq through files, never as --arg values.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 # shellcheck source=../lib/linear.sh
@@ -44,16 +46,14 @@ deploys_of() {
   done <<<"$commits"
 }
 
-# $1 = worker, $2 = filters JSON, $3 = hours. Prints the raw response (and warns when it hit the 2000 event limit).
+# $1 = worker, $2 = filters JSON, $3 = hours, $4 = file. Writes the raw response to the file.
 events_for() {
-  local raw
-  raw=$(SCOUT_WINDOW_HOURS=$3 bash "$fetch" "$1" "$2") || return 1
-  jq -e '(.result.events.events // .events.events // .events // []) | type == "array"' <<<"$raw" >/dev/null 2>&1 || return 1
-  echo "$raw"
+  SCOUT_WINDOW_HOURS=$3 bash "$fetch" "$1" "$2" > "$4" || return 1
+  jq -e '(.result.events.events // .events.events // .events // []) | type == "array"' "$4" >/dev/null 2>&1 || return 1
 }
-# $1 = raw response. Prints its events as an array, and the oldest timestamp when it hit the limit (else 0) as a second line.
+# $1 = file with a raw response. Prints the oldest timestamp when it hit the 2000 event limit, else 0.
 oldest_if_full() {
-  jq -r '(.result.events.events // .events.events // .events // []) as $e | if ($e | length) >= 2000 then ([$e[].timestamp] | min) else 0 end' <<<"$1"
+  jq -r '(.result.events.events // .events.events // .events // []) as $e | if ($e | length) >= 2000 then ([$e[].timestamp] | min) else 0 end' "$1"
 }
 
 # $1 = result JSON from compare.jq, $2 = minutes watched. Prints a markdown table.
@@ -90,7 +90,7 @@ open_revert_pr() {
 # $1 = app JSON, $2 = repo ("owner/name"), $3 = settings, $4 = deploy JSON, $5 = window end (ms), $6 = base branch.
 judge_deploy() {
   local app_json=$1 repo=$2 s=$3 d=$4 end_ms=$5 base=$6 worker project sha subject deploy_ms ticket short
-  local hours from_ms cover_from=0 oldest reqs errs result status minutes ctx comments orig title body table pr_body res new new_url pr why
+  local hours from_ms cover_from=0 oldest result status minutes ctx comments orig title body table pr_body res new new_url pr why
   worker=$(jq -r .worker <<<"$app_json"); project=$(jq -r .project <<<"$app_json")
   sha=$(jq -r .sha <<<"$d"); subject=$(jq -r .subject <<<"$d"); deploy_ms=$(jq -r .deployed_ms <<<"$d"); short=${sha:0:7}
   ticket=$(grep -oE '^[A-Za-z][A-Za-z0-9]*-[0-9]+' <<<"$subject" | tr '[:lower:]' '[:upper:]' || true)
@@ -111,12 +111,12 @@ judge_deploy() {
   fi
 
   hours=$(( (now * 1000 - (deploy_ms - $(jq -r .baseline_hours <<<"$s") * 3600000)) / 3600000 + 2 ))
-  if ! reqs=$(events_for "$worker" '[{"key":"event","operation":"eq","value":"request"}]' "$hours") \
-     || ! errs=$(events_for "$worker" '[{"key":"$metadata.level","operation":"eq","type":"string","value":"error"}]' "$hours"); then
+  if ! events_for "$worker" '[{"key":"event","operation":"eq","value":"request"}]' "$hours" "$tmp/reqs.json" \
+     || ! events_for "$worker" '[{"key":"$metadata.level","operation":"eq","type":"string","value":"error"}]' "$hours" "$tmp/errs.json"; then
     echo "::warning::Could not read the logs of $worker; $short will be tried again"; FAILED=1; return 0
   fi
   # A query that hit the 2000 event limit only covers the newest events: the comparison starts where both queries have data.
-  for oldest in "$(oldest_if_full "$reqs")" "$(oldest_if_full "$errs")"; do
+  for oldest in "$(oldest_if_full "$tmp/reqs.json")" "$(oldest_if_full "$tmp/errs.json")"; do
     [ "$oldest" -gt "$cover_from" ] && cover_from=$oldest
     [ "$oldest" != 0 ] && echo "::warning::A query for $worker hit the 2000-event limit; the comparison covers only part of the 24 hours before the deploy" >&2
   done
@@ -125,7 +125,7 @@ judge_deploy() {
   if [ "$cover_from" -gt "$deploy_ms" ]; then
     result='{"status":"unreadable","reasons":[],"rows":[],"before":{"requests":0},"after":{"requests":0}}'
   else
-    result=$(jq -n -L "$root/agents/scout" --argjson requests "$reqs" --argjson errors "$errs" --argjson deploy_ms "$deploy_ms" \
+    result=$(jq -n -L "$root/agents/scout" --slurpfile requests "$tmp/reqs.json" --slurpfile errors "$tmp/errs.json" --argjson deploy_ms "$deploy_ms" \
       --argjson end_ms "$end_ms" --argjson from_ms "$from_ms" --argjson s "$s" -f "$here/compare.jq")
   fi
   status=$(jq -r .status <<<"$result"); table=$(numbers_table "$result" "$minutes")

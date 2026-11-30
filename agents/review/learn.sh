@@ -13,10 +13,12 @@ source "$FACTORY_DIR/agents/lib/issue-writer.sh"
 here="$FACTORY_DIR/agents/review"
 streak=${RULE_STREAK:-3}
 
-prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state closed --label needs-human --limit 100 \
-  --json number,url,title,state,mergedAt,mergedBy,comments,commits 2>/dev/null) || { echo "::warning::Could not list past escalations" >&2; exit 0; }
-found=$(jq -c --argjson prs "$prs" --argjson s "$streak" --slurpfile c "$here/categories.json" -n \
-  '{prs: $prs, cats: $c[0], streak: $s}' | jq -c -f "$here/learn.jq") || { echo "::warning::Could not evaluate past escalations" >&2; exit 0; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# 100 PRs with all their comments are far over the 128 KB argument limit: they go to jq through a file, never as an --arg value.
+gh pr list --repo "$GITHUB_REPOSITORY" --state closed --label needs-human --limit 100 \
+  --json number,url,title,state,mergedAt,mergedBy,comments,commits > "$tmp/prs.json" 2>/dev/null || { echo "::warning::Could not list past escalations" >&2; exit 0; }
+found=$(jq -c --slurpfile prs "$tmp/prs.json" --argjson s "$streak" --slurpfile c "$here/categories.json" -n \
+  '{prs: $prs[0], cats: $c[0], streak: $s}' | jq -c -f "$here/learn.jq") || { echo "::warning::Could not evaluate past escalations" >&2; exit 0; }
 [ -n "$found" ] || exit 0
 
 data=$(linear_issue "$IDENTIFIER") || { echo "::warning::Linear lookup failed" >&2; exit 0; }

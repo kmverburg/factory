@@ -21,7 +21,7 @@ errs() { jq -nc --argjson n "$1" --argjson a "$2" --argjson b "$3" \
 DAY=$(( 24 * 3600 * 1000 ))
 END_MS=$(( DEPLOY_MS + 3600000 ))
 cmp() { # $1 requests JSON, $2 errors JSON, $3 settings (default S)
-  jq -nc -L "$root/agents/scout" --argjson requests "$1" --argjson errors "$2" --argjson deploy_ms "$DEPLOY_MS" --argjson end_ms $END_MS \
+  jq -nc -L "$root/agents/scout" --slurpfile requests <(echo "$1") --slurpfile errors <(echo "$2") --argjson deploy_ms "$DEPLOY_MS" --argjson end_ms $END_MS \
     --argjson from_ms $(( DEPLOY_MS - DAY )) --argjson s "${3:-$S}" -f "$here/compare.jq"; }
 before_ok=$(reqs 480 $(( DEPLOY_MS - DAY )) "$DEPLOY_MS" 100 200)
 before_err=$(errs 4 $(( DEPLOY_MS - DAY )) "$DEPLOY_MS")                      # 4 errors in 480 requests
@@ -100,8 +100,8 @@ echo '{"data":{"issue":{"comments":{"nodes":[{"body":"hello"}]}}}}' > "$tmp/comm
 
 # $1 = requests array, $2 = errors array. Env: DRY_RUN. Prints the output; the logs are in $tmp.
 run() {
-  jq -c -n --argjson e "$1" '{result: {events: {events: $e}}}' > "$tmp/req.json"
-  jq -c -n --argjson e "$2" '{result: {events: {events: $e}}}' > "$tmp/err.json"
+  jq -c '{result: {events: {events: .}}}' <<<"$1" > "$tmp/req.json"
+  jq -c '{result: {events: {events: .}}}' <<<"$2" > "$tmp/err.json"
   shift 2
   : > "$tmp/gh.log"; : > "$tmp/curl.log"
   PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" CURL_LOG="$tmp/curl.log" SHA="$SHA" DEPLOYED_AT="$(date -u -d "@$DEPLOY" +%Y-%m-%dT%H:%M:%SZ)" \
@@ -157,5 +157,12 @@ out=$(run "$(all_req "$after_ok")" "$(jq -c -n --argjson a "$before_err" --argjs
 check "conflict: no PR" 0 "$(grep -c '^pr create' "$tmp/gh.log" || true)"
 check "conflict: the ticket says to revert by hand" 1 "$(grep -c "Revert by hand" "$tmp/curl.log" || true)"
 
+# 2000 request events and 2000 error events with long fields (~2 MB, the query limit): far over the 128 KB argument limit.
+bigreq=$(jq -nc --argjson a "$(( DEPLOY - 86400 ))" '[range(0; 2000) | {timestamp: (($a + . * 40) * 1000), "$metadata": {level: "log"}, source: {event: "request", route: "/x", status: 200, ms: 100, note: ("n" * 500)}}]')
+bigerr=$(jq -nc --argjson a "$(( DEPLOY - 86400 ))" '[range(0; 2000) | {timestamp: (($a + . * 40) * 1000), "$metadata": {level: "error"}, source: {message: ("boom " + ("e" * 500))}}]')
+check "big logs: fixture is over 1 MB" 1 "$([ $(( ${#bigreq} + ${#bigerr} )) -gt 1000000 ] && echo 1 || echo 0)"
+out=$(run "$bigreq" "$bigerr" --dry-run)
+check "big logs: the comparison still runs" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
+check "big logs: prints a result" 1 "$(grep -c '^Result: ' <<<"$out" || true)"
 check "base test: scripts parse" 0 "$(bash -n "$here/watch.sh"; echo $?)"
 exit $fail

@@ -14,6 +14,9 @@
 # last 7 days, also compares with last week's numbers (kept in the previous weekly report) and posts the report.
 set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# Events, groups and findings can be megabytes (a day of logs), and one argument over ~128 KB is refused by Linux, so they go to jq
+# through files (--slurpfile) or stdin, never as an --arg/--argjson value.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 source "$here/../lib/linear.sh"
 source "$here/../lib/issue-writer.sh"
 source "$here/../lib/usage-limit.sh"
@@ -127,30 +130,31 @@ events_for() {
 
 # $1 = app JSON. Prints all metric rows as a JSON array (defaults plus the app's own signals).
 collect_metrics() {
-  local worker s ev rows="[]"
+  local worker s
   worker=$(jq -r .worker <<<"$1")
   case "$repo" in */*) ;; *) [ -n "$GITHUB_OWNER" ] && repo="$GITHUB_OWNER/$repo" ;; esac
+  : > "$tmp/rows"
   while IFS= read -r s; do
-    if ! ev=$(events_for "$worker" "$(jq -c '.filters // []' <<<"$s")" "$WINDOW_HOURS"); then
+    if ! events_for "$worker" "$(jq -c '.filters // []' <<<"$s")" "$WINDOW_HOURS" > "$tmp/events.json"; then
       echo "::warning::Could not read '$(jq -r .name <<<"$s")' for $worker" >&2; FAILED=1; continue
     fi
-    rows=$(jq -c --argjson more "$(jq -n -L "$here" --argjson signal "$s" --argjson events "$ev" -f "$here/metrics.jq" | jq -s .)" '. + $more' <<<"$rows")
+    jq -n -L "$here" --argjson signal "$s" --slurpfile events "$tmp/events.json" -f "$here/metrics.jq" >> "$tmp/rows"
   done < <(jq -c --argjson app "$1" '. + ($app.signals // []) | .[]' "$here/signals.json")
-  echo "$rows"
+  jq -sc . "$tmp/rows"
 }
 
 # $1 = app JSON, $2 = repo. Prints theme items (one per theme found in requests the AI could not handle) as a JSON array.
 collect_themes() {
-  local worker t ev texts out themes items="[]"
+  local worker t texts out themes items="[]"
   worker=$(jq -r .worker <<<"$1")
   while IFS= read -r t; do
-    ev=$(events_for "$worker" "$(jq -c '.filters // []' <<<"$t")" "$WINDOW_HOURS") || { echo "::warning::Could not read themes for $worker" >&2; FAILED=1; continue; }
-    texts=$(jq -n -L "$here" --argjson theme "$t" --argjson events "$ev" -f "$here/texts.jq")
+    events_for "$worker" "$(jq -c '.filters // []' <<<"$t")" "$WINDOW_HOURS" > "$tmp/events.json" || { echo "::warning::Could not read themes for $worker" >&2; FAILED=1; continue; }
+    texts=$(jq -n -L "$here" --argjson theme "$t" --slurpfile events "$tmp/events.json" -f "$here/texts.jq")  # small: a theme and the file of events
     [ "$(jq length <<<"$texts")" -ge "$(jq -r '.min_count // 3' <<<"$t")" ] || continue
     themes='[{"theme": "unsorted requests", "indices": '$(jq -c '[range(0; length)]' <<<"$texts")'}]'
     if out=$(ask_claude "$(fill prompt-themes.md TEXTS "$texts")" '^\[' .) && jq -e 'type == "array"' <<<"$out" >/dev/null 2>&1; then themes=$out; fi
     # Claude's answer is only a grouping: keep valid indices, short plain theme names, themes with at least 2 requests.
-    items=$(jq -c --argjson t "$t" --argjson texts "$texts" --arg win "$WINDOW_LABEL" --argjson prev "$items" '
+    items=$(jq -c --argjson t "$t" --argjson texts "$texts" --arg win "$WINDOW_LABEL" --argjson prev "$items" '  # small: at most 60 texts of 150 characters, and the themes found so far
       $prev + [ .[] | select((.theme | type) == "string" and (.indices | type) == "array")
         | {theme: (.theme | ascii_downcase | gsub("[^a-z0-9 ]"; "") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "") | .[0:40]),
            idx: ([.indices[] | select(type == "number" and . >= 0 and . < ($texts | length) and . == (. | floor))] | unique)}
@@ -188,7 +192,7 @@ shipped_section() {
   if [ "$(jq 'length' <<<"$items")" -gt 0 ] && [ "$items" != null ] \
      && out=$(ask_claude "$(fill prompt-shipped.md APP "$1" ITEMS "$(jq -c '[.[] | {ticket, title, kind}]' <<<"$items")")" '^{' .) \
      && jq -e 'type == "object" and all(.[]; type == "string")' <<<"$out" >/dev/null 2>&1; then lines=$out; fi
-  jq -nr -L "$here" --argjson items "$items" --argjson lines "$lines" -f "$here/shipped.jq"
+  jq -nr -L "$here" --argjson items "$items" --argjson lines "$lines" -f "$here/shipped.jq"  # small: the deploys of one week
 }
 
 # $1 = app, $2 = report JSON ({table, summary, snapshot, health}), $3 = the "Shipped this week" section. Prints the report markdown.
@@ -245,15 +249,18 @@ scan_app() {
   # Signals: plain counting, thresholds and comparisons
   metrics=$(collect_metrics "$app_json")
   prev_arg=$prev; [ "$MODE" = weekly ] || prev_arg=null
-  findings=$(jq -n -L "$here" --argjson metrics "$metrics" --argjson prev "$prev_arg" -f "$here/evaluate.jq" \
+  printf '%s' "$metrics" > "$tmp/metrics.json"; printf '%s' "$prev_arg" > "$tmp/prev_arg.json"; printf '%s' "$prev" > "$tmp/prev.json"
+  findings=$(jq -n -L "$here" --slurpfile metrics "$tmp/metrics.json" --slurpfile prev "$tmp/prev_arg.json" -f "$here/evaluate.jq" \
     | jq -c --arg w "$WINDOW_LABEL" 'map(. + {window: $w})' | bash "$here/sign.sh")
   themes=$(collect_themes "$app_json" "$repo" | bash "$here/sign.sh")
-  report=$(jq -n -L "$here" --argjson metrics "$metrics" --argjson prev "$prev" --argjson findings "$findings" --arg date "$TODAY" -f "$here/report.jq")
+  printf '%s' "$findings" > "$tmp/findings.json"
+  report=$(jq -n -L "$here" --slurpfile metrics "$tmp/metrics.json" --slurpfile prev "$tmp/prev.json" --slurpfile findings "$tmp/findings.json" --arg date "$TODAY" -f "$here/report.jq")
   [ "$MODE" = weekly ] && shipped=$(shipped_section "$app" "$repo")
   echo "$(jq length <<<"$metrics") number(s) counted, $(jq length <<<"$findings") signal(s) to act on, $(jq length <<<"$themes") request theme(s)"
 
   # Errors first, then signals by how far over they are, then themes.
-  items=$(jq -nc --argjson a "$groups" --argjson b "$findings" --argjson c "$themes" '$a + $b + $c')
+  printf '%s' "$groups" > "$tmp/groups.json"; printf '%s' "$themes" > "$tmp/themes.json"
+  items=$(jq -nc --slurpfile a "$tmp/groups.json" --slurpfile b "$tmp/findings.json" --slurpfile c "$tmp/themes.json" '$a[0] + $b[0] + $c[0]')
 
   if [ -n "$DRY_RUN" ]; then
     echo "Dry run: nothing is written to Linear, so existing tickets are not checked."
@@ -276,7 +283,8 @@ scan_app() {
     open=$(linear_open_issues_with_label "$team_id" "$project_id" "$LABEL") || open=""
     if [ -z "$open" ]; then echo "::warning::Could not list open tickets for $app; skipping tickets to avoid duplicates"; FAILED=1
     else
-      plan=$(jq -nc --argjson groups "$items" --argjson open "$open" -f "$here/dedup.jq")
+      printf '%s' "$items" > "$tmp/items.json"; printf '%s' "$open" > "$tmp/open.json"
+      plan=$(jq -nc --slurpfile groups "$tmp/items.json" --slurpfile open "$tmp/open.json" -f "$here/dedup.jq")
 
       while IFS= read -r g; do
         res=$(jq -c .issue <<<"$g"); g=$(jq -c .group <<<"$g")

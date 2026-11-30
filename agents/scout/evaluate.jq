@@ -1,9 +1,10 @@
-# Usage: jq -n --argjson metrics M --argjson prev P -f evaluate.jq
+# Usage: jq -n --slurpfile metrics FILE --slurpfile prev FILE -f evaluate.jq
 # M = rows from metrics.jq, P = last week's snapshot rows [{id, value, n}] (or null).
 # Prints findings: rows that crossed their threshold or got clearly worse than last week (tickets only for ticket:true signals).
 include "fmt";
 
-($prev // []) as $p
+$metrics[0] as $metrics | $prev[0] as $prev
+| ($prev // []) as $p
 | [ $metrics[]
     | select(.ticket and .direction == "above")
     | . as $m

@@ -29,7 +29,7 @@ check "masking: bearer token replaced" 1 "$(jq '[.[] | select(.sample.message | 
 # Deduplication: an open ticket holding a signature absorbs that group.
 sig=$(jq -r '.[0].signature' <<<"$groups")
 open=$(jq -nc --arg s "$sig" '[{id: "u1", identifier: "KOE-1", description: ("text\n\nSignature: `" + $s + "`")}, {id: "u2", identifier: "KOE-2", description: "other"}]')
-plan=$(jq -nc --argjson groups "$groups" --argjson open "$open" -f "$here/dedup.jq")
+plan=$(jq -nc --slurpfile groups <(echo "$groups") --slurpfile open <(echo "$open") -f "$here/dedup.jq")
 check "dedup: matched group becomes a comment" "KOE-1" "$(jq -r '.existing[0].issue.identifier' <<<"$plan")"
 check "dedup: one existing" 1 "$(jq '.existing | length' <<<"$plan")"
 check "dedup: others are new" 3 "$(jq '.new | length' <<<"$plan")"
@@ -49,7 +49,7 @@ check "dry run: backticks in logs cannot close the code block" 0 "$(grep -v "^--
 # Signals: counting, thresholds, week-over-week, report. Fixture events: 30 slow trip requests (p95 3.2 s, 3 of them 404),
 # 25 fast pings, 3 imports from one host (1 failed), 25 warnings, 3 no-change AI requests (2 about a shopping list).
 ev="$here/fixtures/events.json"
-metric() { jq -n -L "$here" --argjson signal "$1" --argjson events "$(cat "$ev")" -f "$here/metrics.jq" -c; }
+metric() { jq -n -L "$here" --argjson signal "$1" --slurpfile events "$ev" -f "$here/metrics.jq" -c; }
 sigs=$(jq -c '.[]' "$here/signals.json")
 slow=$(metric "$(sed -n 1p <<<"$sigs")")
 check "metrics: p95 per route, ids normalised" 3230 "$(jq -s '.[] | select(.group == "/api/trips/N") | .value' <<<"$slow")"
@@ -61,13 +61,13 @@ check "metrics: boolean where, by host" 1 "$(metric "$imp" | jq -s '.[] | select
 check "metrics: expected group with no events reports zero" 0 "$(metric "$imp" | jq -s '.[] | select(.group == "never.example") | .value')"
 check "metrics: events that do not exist report zero" "0 0" "$(metric '{"name":"x","filters":[{"key":"event","operation":"eq","value":"nope"}],"measure":"p95","field":"ms"}' | jq -rs '"\(.[0].value) \(.[0].n)"')"
 M=$(while IFS= read -r s; do metric "$s"; done <<<"$sigs" | jq -s .)
-F=$(jq -n -L "$here" --argjson metrics "$M" --argjson prev null -f "$here/evaluate.jq")
+F=$(jq -n -L "$here" --slurpfile metrics <(echo "$M") --slurpfile prev <(echo null) -f "$here/evaluate.jq")
 check "evaluate: thresholds only without last week" "Slow requests (p95 ms) › /api/trips/N|Warnings › Slow upstream took N ms" "$(jq -r 'map(.id) | join("|")' <<<"$F")"
-F2=$(jq -n -L "$here" --argjson metrics "$M" --argjson prev "$(cat "$here/fixtures/prev.json")" -f "$here/evaluate.jq")
+F2=$(jq -n -L "$here" --slurpfile metrics <(echo "$M") --slurpfile prev "$here/fixtures/prev.json" -f "$here/evaluate.jq")
 check "evaluate: worse than last week is flagged with the old value" "1000 ms" "$(jq -r '.[] | select(.group == "/api/trips/N") | .previous_display' <<<"$F2")"
 check "evaluate: unchanged signals are not flagged" 0 "$(jq '[.[] | select(.group == "/api/ping")] | length' <<<"$F2")"
-check "evaluate: ticket:false signals are never flagged" 0 "$(jq -n -L "$here" --argjson metrics '[{"id":"u","signal":"u","group":"","ticket":false,"direction":"above","threshold":1,"n":9,"min_count":1,"value":9,"unit":"","floor":1,"worse_pct":50}]' --argjson prev null -f "$here/evaluate.jq" | jq length)"
-report=$(jq -n -L "$here" --argjson metrics "$M" --argjson prev "$(cat "$here/fixtures/prev.json")" --argjson findings "$F2" --arg date 2025-10-13 -f "$here/report.jq")
+check "evaluate: ticket:false signals are never flagged" 0 "$(jq -n -L "$here" --slurpfile metrics <(echo '[{"id":"u","signal":"u","group":"","ticket":false,"direction":"above","threshold":1,"n":9,"min_count":1,"value":9,"unit":"","floor":1,"worse_pct":50}]') --slurpfile prev <(echo null) -f "$here/evaluate.jq" | jq length)"
+report=$(jq -n -L "$here" --slurpfile metrics <(echo "$M") --slurpfile prev "$here/fixtures/prev.json" --slurpfile findings <(echo "$F2") --arg date 2025-10-13 -f "$here/report.jq")
 check "report: change vs last week in the table" 1 "$(jq -r '.table' <<<"$report" | grep -c '/api/trips/N | 3230 ms | 30 | 1000 ms | +223%' || true)"
 check "report: used last week, not this week" "used last week, not this week" "$(jq -r '.summary.quiet[0].why' <<<"$report")"
 check "report: health follows the number of findings" atRisk "$(jq -r .health <<<"$report")"
@@ -120,5 +120,19 @@ got=$(PATH="$tmp/bin:$PATH" bash "$here/shipped.sh" o/a | jq -c 'map("\(.ticket)
 check "shipped.sh: deployed tickets only, oldest first, with kinds" '["KV-4:fix","KV-3:revert","KV-1:feature"]' "$got"
 check "shipped.sh: unreadable repo gives null" null "$(PATH="$tmp/bin:$PATH" bash "$here/shipped.sh" o/zzz 2>/dev/null)"
 rm -rf "$tmp"
+
+# A day of logs can be megabytes. Nothing may travel as a command-line argument (Linux refuses one over ~128 KB):
+# 2000 error events with 300 distinct messages and stacks (~1 MB) and 2000 request events through the whole dry run.
+big=$(mktemp -d)
+jq -nc '{success: true, result: {events: {events: [range(0; 2000) as $i | {timestamp: (1760000000000 + $i * 1000),
+  "$metadata": {level: "error", service: "backpack", error: ("Error kind\($i % 300) " + ("x" * 400)), stack: ("Error kind\($i % 300)\n    at fn\($i % 300) (file:///worker/src/f\($i % 300).ts:1:1)" + ("\n    at deep (file:///worker/src/deep.ts:1:1)" * 10))}}]}}}' > "$big/response.json"
+jq -nc '{success: true, result: {events: {events: [range(0; 2000) as $i | {timestamp: (1760000000000 + $i * 1000), "$metadata": {level: "log", service: "app"},
+  source: {event: "request", route: "/api/trips/\($i)/part\($i % 50)", status: 200, ms: (100 + $i), note: ("y" * 400)}}]}}}' > "$big/events.json"
+check "big fixture is over 1 MB" 1 "$([ "$(cat "$big/response.json" "$big/events.json" | wc -c)" -gt 1000000 ] && echo 1 || echo 0)"
+out=$(env -u LINEAR_API_KEY SCOUT_APPS="$here/fixtures/apps.json" SCOUT_NO_LLM=1 SAMPLE_FILE="$big/response.json" SAMPLE_EVENTS_FILE="$big/events.json" bash "$here/scout.sh" --dry-run 2>&1) || true
+check "big logs: 300 error groups" 1 "$(grep -c '^300 error group' <<<"$out" || true)"
+check "big logs: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
+check "big logs: tickets still come out" 3 "$(grep -c '^--- would create' <<<"$out" || true)"
+rm -rf "$big"
 
 exit $fail
