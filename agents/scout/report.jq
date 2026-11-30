@@ -1,10 +1,11 @@
-# Usage: jq -n -L . --argjson metrics M --argjson prev P --argjson findings F --arg date D -f report.jq
+# Usage: jq -n -L . --slurpfile metrics FILE --slurpfile prev FILE --slurpfile findings FILE --arg date D -f report.jq
 # Prints {table, summary, snapshot, health}: the numbers for the weekly report. Plain code, no LLM.
 include "fmt";
 
 def pct($now; $old): if $old == 0 then null else (($now - $old) / $old * 100 | round) end;
 
-($prev // []) as $p
+$metrics[0] as $metrics | $prev[0] as $prev | $findings[0] as $findings
+| ($prev // []) as $p
 | [ $metrics[] | . as $m | . + {old: ($p | map(select(.id == $m.id))[0])} ] as $rows
 | ([ $metrics[].signal ] | reduce .[] as $s ([]; if index($s) then . else . + [$s] end)) as $order
 | [ $order[] as $s | [ $rows[] | select(.signal == $s) ] | sort_by(-.n) | .[0:5][] ] as $shown

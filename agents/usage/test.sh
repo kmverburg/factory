@@ -166,7 +166,7 @@ check "merged: without a Linear key nothing is posted" 0 "$(wc -l < "$LINEAR_LOG
 cat > "$tmp/bin/curl" <<'C'
 #!/usr/bin/env bash
 out=/dev/null; body=""
-while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; --data-binary) body=$2; shift ;; esac; shift; done
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; --data-binary) case "$2" in @*) body=$(cat "${2#@}") ;; *) body=$2 ;; esac; shift ;; esac; shift; done
 cat > /dev/null
 printf '%s\n' "$body" >> "$CURL_BODIES"
 [ "$out" = /dev/null ] || printf '{"ok":true,"received":%s}' "$(jq length <<<"$body")" > "$out"
@@ -205,6 +205,13 @@ check "failing send: the run fails" 1 "$rc"
 check "failing send: the status is shown" 1 "$(grep -c 'Foreman answered HTTP 403' <<<"$out")"
 check "failing send: stops after the first batch" 1 "$(wc -l < "$CURL_BODIES" | tr -d ' ')"
 out=$(USAGE_DAYS=36500 CURL_CODE=302 bf o/app); check "redirect is an error too" 1 "$(grep -c 'HTTP 302' <<<"$out")"
+# 1000 records of ~1 KB each: Foreman gets them in bodies of up to 900 KB, far over the 128 KB limit for one command-line argument.
+(cd "$tmp/z" && jq -nc '[range(1000) | {run_url: "https://github.com/o/app/actions/runs/b\(.)", run_id: "b\(.)", agent: "build", time: "2026-11-28T10:00:00Z", ticket: "KV-1", cost_usd: 1, output_tokens: ., note: ("n" * 1000)}]' > records.json && rm -f ../a.zip && zip -q ../a.zip records.json)
+: > "$CURL_BODIES"; out=$(USAGE_DAYS=36500 bf o/app); rc=$?
+check "1000 big records: exit code" 0 "$rc"
+check "1000 big records: bodies are over 128 KB" 1 "$([ "$(wc -c < "$CURL_BODIES" | tr -d ' ')" -gt 900000 ] && echo 1 || echo 0)"
+check "1000 big records: every record sent once" 1000 "$(jq -s 'map(length) | add' "$CURL_BODIES")"
+check "1000 big records: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out")"
 out=$(env -u FOREMAN_URL GITHUB_REPOSITORY=o/factory bash "$here/backfill.sh" o/app); rc=$?
 check "no Foreman settings: fails without a dry run" 1 "$rc"
 out=$(bf 'bad repo!'); rc=$?; check "bad repo name is refused" 1 "$rc"

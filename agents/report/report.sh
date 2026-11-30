@@ -18,33 +18,40 @@ now=${REPORT_NOW:-$(date -u +%s)}
 today=$(date -u -d "@$now" +%F)
 since=$(date -u -d "@$((now - 14 * 86400))" +%Y-%m-%dT%H:%M:%SZ)
 
-# $1 = team id, $2 = start (ISO). Prints every issue of the team updated since then, in the shape compute.jq reads.
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# Ticket data is big (every ticket with every comment) and a single argument over ~128 KB is refused by Linux, so it only
+# travels through files and stdin, never as a jq --arg/--argjson value.
+
+# $1 = team id, $2 = start (ISO), $3 = output file. Writes every issue of the team updated since then, in the shape compute.jq reads.
 fetch_issues() {
-  local after="null" page all="[]" i=0
+  local after="null" i=0 out=$3
+  echo '[]' > "$out"
   while [ "$i" -lt 40 ]; do
-    page=$(linear_gql 'query($t: ID!, $s: DateTimeOrDuration!, $a: String) { issues(first: 25, after: $a, filter: { team: { id: { eq: $t } }, updatedAt: { gte: $s } }) { pageInfo { hasNextPage endCursor } nodes { identifier createdAt completedAt labels(first: 50) { nodes { name parent { name } } } history(first: 100) { nodes { createdAt toState { name } } } comments(first: 100) { nodes { createdAt body } } } } }' \
-      "$(jq -n --arg t "$1" --arg s "$2" --argjson a "$after" '{t: $t, s: $s, a: $a}')") || return 1
-    jq -e '.data.issues.nodes' >/dev/null 2>&1 <<<"$page" || return 1
-    all=$(jq -c --argjson p "$page" '. + [$p.data.issues.nodes[] | {identifier, createdAt, completedAt,
-      labels: [.labels.nodes[] | {name, group: .parent.name}], history: [.history.nodes[] | {createdAt, to: .toState.name}], comments: .comments.nodes}]' <<<"$all")
-    [ "$(jq -r '.data.issues.pageInfo.hasNextPage' <<<"$page")" = true ] || { echo "$all"; return 0; }
-    after=$(jq -c '.data.issues.pageInfo.endCursor' <<<"$page"); i=$((i + 1))
+    jq -n --arg t "$1" --arg s "$2" --argjson a "$after" '{t: $t, s: $s, a: $a}' > "$tmp/vars.json" || return 1
+    linear_gql 'query($t: ID!, $s: DateTimeOrDuration!, $a: String) { issues(first: 25, after: $a, filter: { team: { id: { eq: $t } }, updatedAt: { gte: $s } }) { pageInfo { hasNextPage endCursor } nodes { identifier createdAt completedAt labels(first: 50) { nodes { name parent { name } } } history(first: 100) { nodes { createdAt toState { name } } } comments(first: 100) { nodes { createdAt body } } } } }' \
+      "$(<"$tmp/vars.json")" > "$tmp/page.json" || return 1
+    jq -e '.data.issues.nodes' "$tmp/page.json" >/dev/null 2>&1 || return 1
+    jq -c --slurpfile all "$out" '$all[0] + [.data.issues.nodes[] | {identifier, createdAt, completedAt,
+      labels: [.labels.nodes[] | {name, group: .parent.name}], history: [.history.nodes[] | {createdAt, to: .toState.name}], comments: .comments.nodes}]' "$tmp/page.json" > "$tmp/merged.json" || return 1
+    mv "$tmp/merged.json" "$out"
+    [ "$(jq -r '.data.issues.pageInfo.hasNextPage' "$tmp/page.json")" = true ] || return 0
+    after=$(jq -c '.data.issues.pageInfo.endCursor' "$tmp/page.json"); i=$((i + 1))
   done
   echo "::warning::More than 1000 tickets in two weeks; the report covers only the first 1000" >&2
-  echo "$all"
 }
 
-if [ -n "$REPORT_ISSUES_FILE" ]; then issues=$(<"$REPORT_ISSUES_FILE"); ctx=""
+issues_file=$tmp/issues.json
+if [ -n "$REPORT_ISSUES_FILE" ]; then issues_file=$REPORT_ISSUES_FILE; ctx=""
 else
   : "${LINEAR_API_KEY:?LINEAR_API_KEY is required}"
   ctx=$(linear_project_context "$PROJECT") || ctx=""
   team_id=$(jq -r '.team.id // empty' <<<"$ctx" 2>/dev/null) || team_id=""
   [ -n "$team_id" ] || { echo "::error::Linear project '$PROJECT' not found" >&2; exit 1; }
-  issues=$(fetch_issues "$team_id" "$since") || { echo "::error::Could not read the tickets from Linear" >&2; exit 1; }
+  fetch_issues "$team_id" "$since" "$issues_file" || { echo "::error::Could not read the tickets from Linear" >&2; exit 1; }
 fi
-echo "$(jq length <<<"$issues") ticket(s) updated in the last 14 days" >&2
+echo "$(jq length "$issues_file") ticket(s) updated in the last 14 days" >&2
 
-report=$(jq -nc --argjson n "$now" --argjson i "$issues" '{now: $n, issues: $i}' | jq -c -f "$here/compute.jq")
+report=$(jq -nc --argjson n "$now" --slurpfile i "$issues_file" '{now: $n, issues: $i[0]}' | jq -c -f "$here/compute.jq")
 
 suggestions=""
 if [ -z "$REPORT_NO_LLM" ] && command -v claude >/dev/null; then
@@ -62,16 +69,16 @@ if [ -z "$suggestions" ]; then
 fi
 
 # Claude usage (agents/usage/): from the records stored as artifacts of the factory repo and every app repo. Never fails the report.
-usage_records='[]'
-if [ -n "$REPORT_USAGE_FILE" ]; then usage_records=$(<"$REPORT_USAGE_FILE")
+echo '[]' > "$tmp/usage.json"
+if [ -n "$REPORT_USAGE_FILE" ]; then cp "$REPORT_USAGE_FILE" "$tmp/usage.json"
 elif [ -n "$GH_TOKEN" ] && [ -n "$GITHUB_REPOSITORY" ]; then
   owner=${GITHUB_REPOSITORY%%/*}
   for repo in "$GITHUB_REPOSITORY" $(jq -r --arg o "$owner" '.[].repo | "\($o)/\(.)"' "$here/../scout/apps.json" 2>/dev/null); do
-    got=$(bash "$here/../usage/collect.sh" "$repo" "$((now - 14 * 86400))" 2>/dev/null) || got='[]'
-    usage_records=$(jq -c --argjson g "${got:-[]}" '. + $g' <<<"$usage_records" 2>/dev/null) || true
+    bash "$here/../usage/collect.sh" "$repo" "$((now - 14 * 86400))" > "$tmp/got.json" 2>/dev/null || echo '[]' > "$tmp/got.json"
+    jq -c --slurpfile g "$tmp/got.json" '. + $g[0]' "$tmp/usage.json" > "$tmp/usage.new" 2>/dev/null && mv "$tmp/usage.new" "$tmp/usage.json" || true
   done
 fi
-usage_section=$(jq -nc --argjson n "$now" --argjson r "${usage_records:-[]}" '{now: $n, records: $r}' | jq -c -f "$here/../usage/report.jq" | jq -r -f "$here/../usage/render.jq") \
+usage_section=$(jq -nc --argjson n "$now" --slurpfile r "$tmp/usage.json" '{now: $n, records: $r[0]}' | jq -c -f "$here/../usage/report.jq" | jq -r -f "$here/../usage/render.jq") \
   || { echo "::warning::Could not build the usage section" >&2; usage_section=""; }
 
 body=$(jq -nr --argjson r "$report" --arg s "$suggestions" --arg d "$today" '{report: $r, suggestions: $s, date: $d}' | jq -r -f "$here/render.jq")

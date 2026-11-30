@@ -22,6 +22,9 @@ check "format: GitHub token" "GitHub token/format" "$(m "token: $GH_LEAK")"
 check "format: Linear key" "Linear API key/format" "$(m "$LIN_LEAK")"
 check "format: Claude token" "Claude token/format" "$(m "x $CL_LEAK x")"
 check "format: private key" "Private key/format" "$(m "$KEY_LEAK")"
+# A day of logs is megabytes: it is read from stdin, never passed as an argument. 8 MB of log lines with one leak at the end.
+big=$({ head -c 8000000 /dev/zero | tr '\0' 'a' | fold -w 100; echo "token: $GH_LEAK"; } | python3 -I "$here/match.py" 2>&1 | jq -r '"\(.type)/\(.how)"' | paste -sd, -)
+check "big log: a leak at the end of 8 MB is found" "GitHub token/format" "$big"
 check "format: placeholders are ignored" "" "$(m "$PLACEHOLDER")"
 check "format: masked secrets are ignored" "" "$(m "token ghp_*** and sk-ant-***")"
 check "value: the current Cloudflare token, compared as a hash" "Cloudflare token/value:CLOUDFLARE_API_TOKEN" "$(m "CLOUDFLARE_API_TOKEN=$CF_VALUE")"

@@ -126,6 +126,19 @@ jq -n '{lodash: {current: "4.17.20"}}' > "$tmp/fix/outdated.json"
 run env DRY_RUN=1 LINEAR_API_KEY=
 check "dry run: prints the ticket" 1 "$(grep -c 'Dependency updates (2023-W46)' <<<"$OUT" || true)"
 check "dry run: no Linear calls" 0 "$(wc -l < "$tmp/curl.log" | tr -d ' ')"
+# Big data: a package with 6000 published versions (~250 KB of publish times), 300 advisories and 400 open tickets with long
+# descriptions (~500 KB): each far over the 128 KB limit for one command-line argument. Everything must go through stdin or files.
+echo '[{"project": "App", "repo": "app"}]' > "$tmp/apps.json"
+jq -n '[range(0; 6000) | {key: "3.\(. / 100 | floor).\(. % 100)", value: "2022-01-01T00:00:00.000Z"}] | from_entries + {"4.17.20": "2022-01-01T00:00:00.000Z", "4.17.21": "2022-02-01T00:00:00.000Z"}' > "$tmp/fix/time-lodash.json"
+jq -n '{lodash: {current: "4.17.20"}}' > "$tmp/fix/outdated.json"
+jq -n '{vulnerabilities: ([range(0; 300) | {key: "pkg\(.)", value: {name: "pkg\(.)", severity: "high", isDirect: false, via: [{title: ("Advisory " + ("t" * 200)), url: "https://github.com/advisories/x"}], fixAvailable: {name: "pkg\(.)", version: "1.0.1", isSemVerMajor: false}}}] | from_entries)}' > "$tmp/fix/audit.json"
+jq -n '{data: {issues: {nodes: [range(0; 400) | {id: "u\(.)", identifier: "KV-\(. + 500)", description: ("d" * 1200), state: {name: "Todo"}, labels: {nodes: []}}]}}}' > "$tmp/fix/open.json"
+check "big data: the fixtures are over 128 KB each" 1 "$([ "$(wc -c < "$tmp/fix/time-lodash.json")" -gt 131072 ] && [ "$(wc -c < "$tmp/fix/audit.json")" -gt 131072 ] && [ "$(wc -c < "$tmp/fix/open.json")" -gt 131072 ] && echo 1 || echo 0)"
+run env
+check "big data: run succeeds" 0 "$CODE"
+check "big data: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$OUT" || true)"
+check "big data: routine and security tickets are still filed" 2 "$(count issueCreate "$tmp/curl.log")"
+check "big data: lodash patch listed" 1 "$(grep -c 'lodash.* 4.17.20 → 4.17.21' "$tmp/curl.log" || true)"
 echo '[{"project": "App", "repo": "broken"}]' > "$tmp/apps.json"
 run env
 check "clone failure fails the run" 1 "$CODE"

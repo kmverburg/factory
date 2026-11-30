@@ -1,4 +1,4 @@
-# Usage: jq -n --argjson signal S --argjson events E -f metrics.jq     (run with -L <this dir>)
+# Usage: jq -n --argjson signal S --slurpfile events FILE -f metrics.jq     (run with -L <this dir>)
 # S = one signal from signals.json / apps.json, E = the raw events (array or telemetry response).
 # Prints one row per group: {id, signal, group, measure, value, n, kind, unit, threshold, ...}.
 # Plain counting, no LLM. Group names come from logs, so they are masked and normalised.
@@ -27,7 +27,8 @@ def measure($s):
   | .value |= r3;
 
 
-($events | if type == "array" then . else (.result.events.events // .events.events // .events // []) end) as $all
+$events[0] as $events
+| ($events | if type == "array" then . else (.result.events.events // .events.events // .events // []) end) as $all
 | ($all | map(select(matches($signal.filters // [])))) as $evs
 | ($signal.by // null) as $by
 | ($evs | group_by(gname($by)) | map({g: (.[0] | gname($by)), evs: .}) | sort_by(-(.evs | length)) | .[0:25]) as $groups

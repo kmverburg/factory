@@ -58,4 +58,11 @@ check "ticket: dedup marker names the category" 1 "$(jq -r '.dedup_marker | cont
 : > "$tmp/specs"
 (PATH="$tmp/bin:$PATH" PRS_FILE="$tmp/prs.json" SPEC_LOG="$tmp/specs" FACTORY_DIR="$tmp/fd" GITHUB_REPOSITORY=o/r IDENTIFIER="" bash "$tmp/fd/agents/review/learn.sh")
 check "learn.sh without a ticket does nothing" 0 "$(wc -l < "$tmp/specs" | tr -d ' ')"
+# 100 PRs with 30 long comments each (~1.5 MB): far over the 128 KB argument limit, still evaluated.
+jq -n --argjson prs "$(printf '%s\n' "$(pr 1 $dev 01 MERGED human)" "$(pr 2 $dev 02 MERGED human)" "$(pr 3 $dev 03 MERGED human)" | jq -s .)" \
+  '[range(0; 97) as $i | $prs[0] | .number = (100 + $i) | .state = "CLOSED" | .comments += [range(0; 30) | {body: ("c" * 500), createdAt: "2025-12-01T10:00:00Z"}]] + $prs' > "$tmp/big-prs.json"
+check "big escalation history is over 1 MB" 1 "$([ "$(wc -c < "$tmp/big-prs.json")" -gt 1000000 ] && echo 1 || echo 0)"
+: > "$tmp/specs"
+(PATH="$tmp/bin:$PATH" PRS_FILE="$tmp/big-prs.json" SPEC_LOG="$tmp/specs" FACTORY_DIR="$tmp/fd" GITHUB_REPOSITORY=o/r IDENTIFIER=KV-1 bash "$tmp/fd/agents/review/learn.sh")
+check "big history: still files the ticket" 1 "$(wc -l < "$tmp/specs" | tr -d ' ')"
 exit $fail

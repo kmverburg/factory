@@ -1,4 +1,4 @@
-# Usage: jq -n -L agents/scout --argjson requests R --argjson errors E --argjson deploy_ms N --argjson end_ms N --argjson from_ms N \
+# Usage: jq -n -L agents/scout --slurpfile requests FILE --slurpfile errors FILE --argjson deploy_ms N --argjson end_ms N --argjson from_ms N \
 #          --argjson s SETTINGS -f compare.jq
 # R, E = Workers Logs events (arrays or telemetry responses): the request lines (event = request) and the error lines.
 # The window after the deploy is [deploy_ms, end_ms); the window before is [from_ms, deploy_ms).
@@ -15,7 +15,7 @@ def stats($reqs; $errs):
   | {requests: $n, errors: ($errs | length), five_xx: $five, ms_n: ($ms | length), p95: (if ($ms | length) == 0 then null else ($ms | p95) end),
      error_rate: (if $n == 0 then 0 else ($errs | length) / $n end), five_rate: (if $n == 0 then 0 else $five / $n end)};
 
-($requests | evs) as $R | ($errors | evs) as $E
+($requests[0] | evs) as $R | ($errors[0] | evs) as $E
 | def within($a; $b): map(select(.timestamp >= $a and .timestamp < $b));
   ($R | within($deploy_ms; $end_ms)) as $ra | ($R | within($from_ms; $deploy_ms)) as $rb
 | ($E | within($deploy_ms; $end_ms)) as $ea | ($E | within($from_ms; $deploy_ms)) as $eb
