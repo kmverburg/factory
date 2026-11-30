@@ -110,4 +110,17 @@ echo '{"foreman": ["/api/usage"]}' > "$t/public.json"; reset
 jq -c '. + [{"id":"a-x","name":"x","domain":"foreman.example.com/api/usage","policies":[{"id":"p","decision":"allow"}]}]' "$STATE/apps" > "$STATE/a.new" && mv "$STATE/a.new" "$STATE/apps"; pub
 check "public: an application that does not bypass is an error" 1 "$(grep -c 'has no Bypass policy' "$t/out")"
 
+# The real public-paths.json: both Foreman ingest routes get a Bypass application (KV-112).
+unset PUBLIC_PATHS_FILE; reset; pub
+check "real file: exit ok" 0 "$(cat "$t/code")"
+check "real file: /api/usage is made public" 1 "$(grep -c 'foreman.example.com/api/usage' "$t/out")"
+check "real file: /api/ticket-records is made public" 1 "$(grep -c 'foreman.example.com/api/ticket-records' "$t/out")"
+check "real file: /api/ticket-records is listed for foreman" true "$(jq -r '.foreman | index("/api/ticket-records") != null' "$here/public-paths.json")"
+# The Access workflow runs by itself when that file changes on main (a push trigger limited to that file), and a push is no dry run.
+wf="$here/../../.github/workflows/access.yml"
+check "workflow: push trigger on main" 1 "$(awk '/^on:/{o=1} o&&/^  push:/{p=1} p&&/branches: \[main\]/{print 1; exit}' "$wf" | head -1)"
+check "workflow: push limited to public-paths.json" 1 "$(grep -c '^      - agents/access/public-paths.json$' "$wf")"
+check "workflow: a push is not a dry run" 1 "$(grep -c "github.event_name == 'workflow_dispatch' && inputs.dry_run" "$wf")"
+check "workflow: can still be started by hand" 1 "$(grep -c '^  workflow_dispatch:' "$wf")"
+
 exit $fail

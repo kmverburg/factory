@@ -1,0 +1,43 @@
+# Collects one record per Linear ticket and sends them to Foreman's Performance screen (agents/insights/collect.sh,
+# docs/insights.md). Runs every day before the Monday report; can also be started by hand. "all" is the backfill.
+name: Ticket insights
+
+on:
+  schedule:
+    # 06:30 UTC every day, so on Mondays it runs before the weekly report (07:00).
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (only print how many records would be sent)
+        type: boolean
+        default: false
+      all:
+        description: All tickets of team Koenv, including Done, Canceled and archived ones (the backfill)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: insights
+  cancel-in-progress: false
+
+jobs:
+  insights:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Send the ticket records to Foreman
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          FOREMAN_URL: ${{ secrets.FOREMAN_URL }}
+          FOREMAN_INGEST_SECRET: ${{ secrets.FOREMAN_INGEST_SECRET }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || '' }}
+          ALL: ${{ github.event_name == 'workflow_dispatch' && inputs.all && 'true' || '' }}
+        run: bash agents/insights/collect.sh
