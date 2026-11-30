@@ -1,9 +1,13 @@
 # Cloudflare Access for the factory's apps (KV-106, docs/new-app.md): puts the standard login policy on Backpack, Feast
 # and Foreman (agents/access/apply.sh) and makes the public routes of agents/access/public-paths.json public
-# (agents/access/public.sh). Started by hand; safe to run again, and it prints what it changed.
+# (agents/access/public.sh). Runs by itself when public-paths.json changes on main, or started by hand; safe to run again, and it prints what it changed.
 name: Access
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - agents/access/public-paths.json
   workflow_dispatch:
     inputs:
       dry_run:
@@ -31,7 +35,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          # A push (the public routes changed) is not a dry run; inputs.dry_run only exists for a manual start.
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           flag=""; [ "$DRY_RUN" != true ] || flag="--dry-run"
           rc=0

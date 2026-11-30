@@ -13,7 +13,7 @@ compile() { # $1 = where, $2 = filter text
   while read -r v; do [ -n "$v" ] && args+=(--argjson "$v" null); done \
     < <(grep -oE '\$[A-Za-z_][A-Za-z0-9_]*' <<<"$2" | sed 's/^\$//' | grep -vxE '__loc__|__prog_args|ENV' | sort -u)
   count=$((count + 1))
-  if ! err=$(jq -n "${args[@]}" "$2" 2>&1 </dev/null) && grep -q 'compile error' <<<"$err"; then
+  if ! err=$(jq -n -L agents/insights "${args[@]}" "$2" 2>&1 </dev/null) && grep -q 'compile error' <<<"$err"; then
     echo "FAIL $1: jq filter does not compile"; sed 's/^/     /' <<<"$err" | head -5; fail=1
   fi
 }
@@ -30,9 +30,9 @@ for f in agents/*/*.jq; do
   while read -r v; do [ -n "$v" ] && args+=(--argjson "$v" null); done \
     < <(grep -oE '\$[A-Za-z_][A-Za-z0-9_]*' "$f" | sed 's/^\$//' | grep -vxE '__loc__|__prog_args|ENV' | sort -u)
   count=$((count + 1))
-  err=$(jq -n -L "$d" -L agents/scout "${args[@]}" -f "$f" 2>&1 </dev/null) || true
+  err=$(jq -n -L "$d" -L agents/scout -L agents/insights "${args[@]}" -f "$f" 2>&1 </dev/null) || true
   if grep -q 'Top-level program not given' <<<"$err"; then
-    err=$(jq -n -L "$d" -L agents/scout "${args[@]}" "include \"$name\"; ." 2>&1 </dev/null) || true
+    err=$(jq -n -L "$d" -L agents/scout -L agents/insights "${args[@]}" "include \"$name\"; ." 2>&1 </dev/null) || true
   fi
   if grep -q 'compile error' <<<"$err"; then
     echo "FAIL $f: jq filter does not compile"; sed 's/^/     /' <<<"$err" | head -5; fail=1

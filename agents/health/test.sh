@@ -55,6 +55,7 @@ echo "$url $data" >> "$CURL_LOG"
 reply() { if [ -n "$out" ]; then echo "$2" > "$out"; printf '%s' "$1"; else echo "$2"; fi; }
 case "$url" in
   https://foreman.test/api/usage) reply "${PUBLIC_CODE:-401}" '{"error":"unauthorized"}' ;;
+  https://foreman.test/api/ticket-records) reply "${TICKETS_CODE:-${PUBLIC_CODE:-401}}" '{"error":"unauthorized"}' ;;
   */health) reply 200 '{"ok":true}' ;;
   *"/health?deep=1") if [ -n "$RELAY_BAD" ]; then reply 503 '{"ok":false,"github":401,"linear":200,"repos":{}}'; else reply 200 '{"ok":true}'; fi ;;
   *tokens/verify) reply 200 '{"result":{"status":"active"}}' ;;
@@ -189,12 +190,18 @@ check "access: no token: skipped" 0 "$(count 'access-backpack' "$tmp/out.txt")"
 run --dry-run
 check "public route: 401 from the Worker passes" 1 "$(count 'ok    public-foreman' "$tmp/out.txt")"
 check "public route: a POST goes to /api/usage" 1 "$(count 'foreman.test/api/usage' "$CURL_LOG")"
+check "public route: a POST goes to /api/ticket-records too (KV-112)" 1 "$(count 'foreman.test/api/ticket-records' "$CURL_LOG")"
+check "public paths file lists /api/ticket-records for foreman" true "$(jq -r '.foreman | index("/api/ticket-records") != null' "$here/../access/public-paths.json")"
+TICKETS_CODE=302 run --dry-run
+check "public route: /api/ticket-records behind Access fails the check" 1 "$(count 'FAIL  public-foreman' "$tmp/out.txt")"
+check "public route: the message names /api/ticket-records" 1 "$(count 'POST /api/ticket-records. with a wrong secret answered HTTP 302' "$tmp/out.txt")"
+run --dry-run
 check "public route: the settings pass" 1 "$(count 'ok    secret-foreman' "$tmp/out.txt")"
 for c in 302 403; do
   PUBLIC_CODE=$c run --dry-run
   check "public route: HTTP $c fails" 1 "$(count 'FAIL  public-foreman' "$tmp/out.txt")"
   check "public route: HTTP $c is called behind Access" 1 "$(count "Foreman's ingest route is behind Access" "$tmp/out.txt")"
-  check "public route: HTTP $c names the status" 1 "$(count "answered HTTP $c instead of 401" "$tmp/out.txt")"
+  check "public route: HTTP $c names the status (both routes)" 2 "$(count "answered HTTP $c instead of 401" "$tmp/out.txt")"
 done
 PUBLIC_CODE=500 run --dry-run
 check "public route: HTTP 500 fails, but not as Access" 1 "$(count "Foreman's ingest route does not answer as expected" "$tmp/out.txt")"
