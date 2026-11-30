@@ -251,6 +251,42 @@ check_access() {
     "Run \`bash agents/access/apply.sh $name\` (docs/new-app.md, Standard login policy) or attach \"$policy\" in Cloudflare Zero Trust → Access → Applications → the app → Policies."
 }
 
+# The app's `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in wrangler.toml [vars] must equal the team domain and the audience tag of its
+# Access application (KV-105). Empty or different values make every /api route answer 503. Apps whose wrangler.toml has no
+# such settings (or no wrangler.toml) are not judged. Can't judge (no token, Cloudflare unreadable, no application): says so, files nothing.
+# $1 = repo
+check_access_settings() {
+  local repo=$1 name=${1##*/} base res code file app aud team have tmp_toml want_team want_aud
+  base="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/access"
+  jq -e --arg r "$name" 'any(.[]; .repo == $r)' "$APPS_FILE" >/dev/null 2>&1 || return 0
+  if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then echo "skipped the Access settings of $repo: no Cloudflare token" >&2; return 0; fi
+  tmp_toml=$(mktemp -p "$TMP")
+  if ! gh api "repos/$repo/contents/wrangler.toml" --jq .content 2>/dev/null | base64 -d > "$tmp_toml" 2>/dev/null || [ ! -s "$tmp_toml" ]; then
+    echo "skipped the Access settings of $repo: no wrangler.toml to read" >&2; return 0
+  fi
+  have=$(python3 -I "$ROOT/agents/new-app/access_vars.py" get "$tmp_toml" 2>/dev/null) || have=none
+  if [ "$have" = none ] || [ -z "$have" ]; then echo "skipped the Access settings of $repo: wrangler.toml has no ACCESS_TEAM_DOMAIN / ACCESS_AUD" >&2; return 0; fi
+  want_team=${have%%$'\t'*}; want_aud=${have#*$'\t'}
+  res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/apps?per_page=100"); code=${res%%$'\t'*}; file=${res#*$'\t'}
+  if [ "$code" != 200 ]; then echo "skipped the Access settings of $repo: Cloudflare did not list the Access applications (HTTP $code)" >&2; return 0; fi
+  app=$(jq -c --arg s "$name" '[.result[]? | select(((.domain // "") | contains("/") | not) and (((.name // "") | ascii_downcase | contains($s | ascii_downcase)) or ((.domain // "") | ascii_downcase | contains($s | ascii_downcase))))][0] // empty' "$file" 2>/dev/null)
+  if [ -z "$app" ]; then echo "skipped the Access settings of $repo: no Access application matches \"$name\"" >&2; return 0; fi
+  aud=$(jq -r '.aud // empty' <<<"$app")
+  res=$(bearer_get "$CLOUDFLARE_API_TOKEN" "$base/organizations"); code=${res%%$'\t'*}; file=${res#*$'\t'}
+  team=""; [ "$code" != 200 ] || team=$(jq -r '.result.auth_domain // empty' "$file" 2>/dev/null)
+  if [ -z "$aud" ] || [ -z "$team" ]; then echo "skipped the Access settings of $repo: Cloudflare gave no audience tag or team domain (HTTP $code)" >&2; return 0; fi
+  team=${team#https://}; team=${team%/}; want_team=${want_team#https://}; want_team=${want_team%/}
+  if [ -z "$want_aud" ] || [ -z "$want_team" ]; then
+    problem "\`ACCESS_TEAM_DOMAIN\` or \`ACCESS_AUD\` in \`wrangler.toml\` of $repo is empty, so every \`/api\` route answers 503."
+  else
+    [ "$want_aud" = "$aud" ] || problem "\`ACCESS_AUD\` in \`wrangler.toml\` of $repo is \`$want_aud\`, but the Access application's audience tag is \`$aud\`: every \`/api\` route rejects the login."
+    [ "$want_team" = "$team" ] || problem "\`ACCESS_TEAM_DOMAIN\` in \`wrangler.toml\` of $repo is \`$want_team\`, but the team domain is \`$team\`: every \`/api\` route rejects the login."
+  fi
+  local title; title="$(tr '[:lower:]' '[:upper:]' <<<"${name:0:1}")${name:1}'s API answers 503 because Access isn't configured"
+  finish "access-settings-${name}" "$title" \
+    "Set \`ACCESS_TEAM_DOMAIN = \"$team\"\` and \`ACCESS_AUD = \"$aud\"\` in \`[vars]\` of \`wrangler.toml\` in $repo (a PR; docs/new-app.md, Repair path). Running the new app workflow for the app's New app ticket again opens it."
+}
+
 # ---------- Foreman ----------
 
 # FOREMAN_URL and FOREMAN_INGEST_SECRET must exist for the workflows that send usage records (agents/usage/lib.sh).
