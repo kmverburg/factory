@@ -24,18 +24,15 @@ cat > "$tmp/issues.json" <<J
 ]
 J
 out=$(REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>/dev/null)
-rep=$(jq -nc --argjson n "$now" --slurpfile i "$tmp/issues.json" '{now: $n, issues: $i[0]}' | jq -c -f "$here/compute.jq")
+rep=$(jq -nc --argjson n "$now" --slurpfile i "$tmp/issues.json" '{now: $n, issues: $i[0]}' | jq -c -L "$here/../insights" -f "$here/compute.jq")
 q() { jq -r "$1" <<<"$rep"; }
 check "finished this week" 2 "$(q .this.finished)"
 check "autonomous share" 50 "$(q .this.autonomous_pct)"
 check "autonomous share last week" 100 "$(q .prev.autonomous_pct)"
-check "ideas from Agent (created this week)" 1 "$(q .this.ideas_agent)"
-check "lead time median, hours" 15 "$(q .this.lead_time_median_hours)"
-check "slowest lead time, hours" 24 "$(q .this.lead_time_slowest_hours)"
-check "slowest ticket" KV-2 "$(q .this.slowest_ticket)"
-check "fix rounds per ticket" 0.5 "$(q .this.fix_rounds_per_ticket)"
+check "fix rounds in total" 1 "$(q .this.fix_rounds_total)"
+check "tickets that needed fixes" 1 "$(q .this.tickets_with_fixes)"
 check "round limit hit" 1 "$(q .this.round_limit_hit)"
-check "escalation reason, numbers normalised" "Dev-only dependency update, N files" "$(q '.this.escalation_reasons[0].reason')"
+check "escalation reason (text only: bullets, numbers normalised)" "Dev-only dependency update, N files" "$(q '.this.escalation_reasons[0].reason')"
 check "failure cause" "Rate limit hit at N:N" "$(q '.this.failure_causes[0].reason')"
 check "health: failed runs up and autonomous down" atRisk "$(q .health)"
 check "previous week has no failures" 0 "$(q .prev.failed_runs)"
@@ -43,9 +40,19 @@ grep -q '^\*\*Health: at risk\|^\*\*Health: off track' <<<"$out" && ok=1 || ok=0
 check "dry run prints the update" 1 "$ok"
 grep -q '^### Suggestions' <<<"$out" && ok=1 || ok=0
 check "dry run has suggestions" 1 "$ok"
+# The update is a short note: headline numbers, suggestions and the link; no tables or detail lists.
+check "short note: tickets finished" 1 "$(grep -c '^- Tickets finished: 2 (week before: 1)' <<<"$out" || true)"
+check "short note: autonomous share" 1 "$(grep -c '^- Autonomous share: 50% (week before: 100%)' <<<"$out" || true)"
+check "short note: failed runs" 1 "$(grep -c '^- Failed runs: 1 (week before: 0)' <<<"$out" || true)"
+check "short note: no table" 0 "$(grep -c '^|' <<<"$out" || true)"
+check "short note: no detail lists" 0 "$(grep -c 'Most common escalation reasons\|Failed runs and their causes' <<<"$out" || true)"
+check "short note: at most 20 lines" 1 "$([ "$(wc -l <<<"$out")" -le 20 ] && echo 1 || echo 0)"
+check "short note: no Foreman link without FOREMAN_URL" 1 "$(grep -c "^Details, trends and lists are in Foreman's Performance screen" <<<"$out" || true)"
+out2=$(FOREMAN_URL=https://foreman.test/ REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>/dev/null)
+check "short note: link to Foreman" 1 "$(grep -c '\[Foreman, Performance screen\](https://foreman.test)' <<<"$out2" || true)"
 check "dry run posts nothing" 0 "$(grep -c 'Posted' <<<"$out" || true)"
 
-empty=$(jq -nc --argjson n "$now" '{now: $n, issues: []}' | jq -c -f "$here/compute.jq")
+empty=$(jq -nc --argjson n "$now" '{now: $n, issues: []}' | jq -c -L "$here/../insights" -f "$here/compute.jq")
 check "empty: on track" onTrack "$(jq -r .health <<<"$empty")"
 check "empty: no division by zero" null "$(jq -c .this.autonomous_pct <<<"$empty")"
 # ---- Big data: Linux refuses one command-line argument over ~128 KB ("Argument list too long"), so tickets only travel
@@ -62,7 +69,7 @@ check "big report: exit code" 0 "$rc"
 check "big report: no argument-list error" 0 "$(grep -c 'Argument list too long' <<<"$out" || true)"
 check "big report: reads all tickets" 1 "$(grep -c '^300 ticket(s) updated' <<<"$out" || true)"
 check "big report: prints the update" 1 "$(grep -c '^\*\*Health:' <<<"$out" || true)"
-check "big report: counts the finished tickets" 150 "$(jq -nc --argjson n "$now" --slurpfile i "$tmp/big-issues.json" '{now: $n, issues: $i[0]}' | jq -c -f "$here/compute.jq" | jq -r .this.finished)"
+check "big report: counts the finished tickets" 150 "$(jq -nc --argjson n "$now" --slurpfile i "$tmp/big-issues.json" '{now: $n, issues: $i[0]}' | jq -c -L "$here/../insights" -f "$here/compute.jq" | jq -r .this.finished)"
 # A big usage list (1000 records, ~1 MB) too.
 jq -nc '[range(0; 1000) | {run_url: "https://github.com/o/a/actions/runs/\(.)", run_id: "\(.)", agent: "build", time: "2026-11-20T10:00:00Z", ticket: "KV-1", cost_usd: 1, output_tokens: ., note: ("n" * 1000)}]' > "$tmp/big-usage.json"
 out=$(REPORT_ISSUES_FILE="$tmp/big-issues.json" REPORT_USAGE_FILE="$tmp/big-usage.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>&1) && rc=0 || rc=$?
