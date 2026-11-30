@@ -31,6 +31,8 @@ echo "$*" >> "$GH_LOG"
 case "$*" in
   "api --paginate installation/repositories"*) printf 'o/factory\no/backpack\n' ;;
   *"contents/.github/workflows/factory.yml"*) { echo "# header"; awk 'f || !/^#/ { f = 1; print }' "$TPL"; } | base64 -w0 ;;
+  *"repos/o/backpack/contents/wrangler.toml"*) [ -z "$NO_TOML" ] || exit 1
+    printf '[vars]\nACCESS_TEAM_DOMAIN = "%s"\nACCESS_AUD = "%s"\n\n[previews.vars]\nACCESS_TEAM_DOMAIN = ""\nACCESS_AUD = ""\n' "${TOML_TEAM-team.cloudflareaccess.com}" "${TOML_AUD-aud-backpack}" | base64 -w0 ;;
   *"repos/o/factory/rules/branches/main"*) printf 'build\nWorkers Builds: factory\n' ;;
   *"/rules/branches/main"*) printf '%s\n' "${BACKPACK_REQUIRED:-check}" ;;
   *"required_status_checks"*) exit 1 ;;
@@ -56,7 +58,8 @@ case "$url" in
   */health) reply 200 '{"ok":true}' ;;
   *"/health?deep=1") if [ -n "$RELAY_BAD" ]; then reply 503 '{"ok":false,"github":401,"linear":200,"repos":{}}'; else reply 200 '{"ok":true}'; fi ;;
   *tokens/verify) reply 200 '{"result":{"status":"active"}}' ;;
-  */access/apps*) if [ -n "$ACCESS_APP_NONE" ]; then reply 200 '{"result":[]}'; else reply 200 "{\"result\":[{\"id\":\"a1\",\"name\":\"Backpack\",\"domain\":\"backpack.example.com\",\"policies\":[${ACCESS_APP_POLICY:-\"pol-std\"}]}]}"; fi ;;
+  */access/apps*) if [ -n "$ACCESS_APP_NONE" ]; then reply 200 '{"result":[]}'; else reply 200 "{\"result\":[{\"id\":\"a1\",\"name\":\"Backpack\",\"domain\":\"backpack.example.com\",\"aud\":\"aud-backpack\",\"policies\":[${ACCESS_APP_POLICY:-\"pol-std\"}]}]}"; fi ;;
+  */access/organizations*) reply 200 '{"result":{"auth_domain":"team.cloudflareaccess.com"}}' ;;
   */access/policies*) if [ -n "$ACCESS_POLICY_NONE" ]; then reply 200 '{"result":[]}'; else reply 200 '{"result":[{"id":"pol-std","name":"Factory apps"},{"id":"pol-x","name":"Koen"}]}'; fi ;;
   */workers/scripts*) reply 200 '{"result":[{"id":"backpack","tag":"tb"},{"id":"factory","tag":"tf"}]}' ;;
   */triggers) reply 200 '{"result":[{"id":"t"}]}' ;;
@@ -90,7 +93,7 @@ fcount() { tr '\n' ' ' < "$CURL_LOG" | grep -oP -- "$1" | wc -l | tr -d ' '; }
 mutations() { count "$1" "$CURL_LOG"; }
 
 run
-check "healthy: no failures" "0 of 19 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
+check "healthy: no failures" "0 of 20 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"
 check "healthy: no tickets" 0 "$(mutations issueCreate)"
 check "healthy: exit code 0" 0 "$(count '^exit' "$tmp/out.txt")"
 
@@ -160,6 +163,25 @@ ACCESS_POLICY_NAME="Everyone" CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234
 check "access: the policy name is a setting" 1 "$(count 'reusable Access policy "Everyone" does not exist' "$tmp/out.txt")"
 ACCESS_APP_NONE=1 CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
 check "access: no application for the app: nothing to judge" 0 "$(count 'FAIL  access-' "$tmp/out.txt")"
+# Access settings in the app repo (KV-105): wrangler.toml must hold the application's audience tag and the team domain.
+CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: matching values pass" 1 "$(count 'ok    access-settings-backpack' "$tmp/out.txt")"
+TOML_AUD="" TOML_TEAM="" CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: empty values fail" 1 "$(count "FAIL  access-settings-backpack: Backpack's API answers 503 because Access isn't configured" "$tmp/out.txt")"
+check "access settings: the message says empty" 1 "$(count 'is empty, so every `/api` route answers 503' "$tmp/out.txt")"
+TOML_AUD=other-aud CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: a different audience tag fails" 1 "$(count 'FAIL  access-settings-backpack' "$tmp/out.txt")"
+check "access settings: the message names both tags" 1 "$(count 'is `other-aud`, but the Access application.s audience tag is `aud-backpack`' "$tmp/out.txt")"
+TOML_TEAM=other.cloudflareaccess.com CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: a different team domain fails" 1 "$(count 'is `other.cloudflareaccess.com`, but the team domain is `team.cloudflareaccess.com`' "$tmp/out.txt")"
+TOML_AUD="" CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run
+check "access settings: a failure becomes a ticket" 1 "$(count "Factory health: Backpack's API answers 503 because Access isn't configured" "$CURL_LOG")"
+NO_TOML=1 CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: no wrangler.toml: nothing to judge" 0 "$(count 'access-settings-' "$tmp/out.txt")"
+ACCESS_APP_NONE=1 TOML_AUD="" CLOUDFLARE_API_TOKEN=cfat_tokentokentokentoken1234 run --dry-run
+check "access settings: no Access application: nothing to judge" 0 "$(count 'FAIL  access-settings' "$tmp/out.txt")"
+CLOUDFLARE_API_TOKEN='' TOML_AUD="" run --dry-run
+check "access settings: no token: skipped" 0 "$(count 'access-settings' "$tmp/out.txt")"
 CLOUDFLARE_API_TOKEN='' run --dry-run
 check "access: no token: skipped" 0 "$(count 'access-backpack' "$tmp/out.txt")"
 

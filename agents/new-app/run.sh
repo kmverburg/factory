@@ -167,12 +167,13 @@ public_paths() {
 }
 
 # --- 4. Cloudflare Access --------------------------------------------------------------------------------------
-access_note=""
+access_note=""; team=""; aud=""; access_values=""
 if [ "$DRY" = 1 ]; then
+  would "compare \`ACCESS_TEAM_DOMAIN\` and \`ACCESS_AUD\` in the app's \`wrangler.toml\` with the Access application's and, when they are empty or different, open a PR in \`$repo\` with the right values (linked to a ticket in project $project); a new repo gets them before its first push"
   would "create a Cloudflare Access application for \`$domain\` with the standard policy \"$ACCESS_POLICY_NAME\" (created from the rules of the app matching \"$ACCESS_POLICY_SOURCE\" if it doesn't exist yet), or reuse the existing application and replace its app-specific policy with it"
   while read -r path; do [ -z "$path" ] || would "make \`$domain$path\` public: a path-scoped Cloudflare Access application with a Bypass policy for everyone (agents/access/public-paths.json), or reuse it"; done < <(public_paths)
 elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
-  apps=""; aud=""; list_failed=0; existing=""
+  apps=""; list_failed=0; existing=""
   if cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps?per_page=100"; then apps=$CF_BODY
   else list_failed=1; step_fail "Could not list the Cloudflare Access applications: $(cf_err "$perm_cf_apps")"; fi
   existing=$(jq -c --arg d "$domain" '[.result[]? | select(.domain == $d)][0] // empty' <<<"$apps" 2>/dev/null) || existing=""
@@ -198,7 +199,7 @@ elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
     else step_fail "$ATTACH_ERR"; aud=""; fi
   fi
   if [ -n "$aud" ]; then
-    org=""; team=""
+    org=""
     if cf GET "/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations"; then org=$CF_BODY
       team=$(jq -r '.result.auth_domain // empty' <<<"$org" 2>/dev/null) || team=""
       [ -n "$team" ] || step_fail "Could not read the Cloudflare Access team domain: HTTP $CF_STATUS: the answer had no auth_domain."
@@ -217,6 +218,7 @@ elif [ -f "$work/appdir" ] || [ "$repo_exists" != 0 ]; then
     if [ -f "$work/appdir" ]; then
       # Fill the two values into wrangler.toml, [vars] and [previews.vars] (the preview hostname needs its own Access app later).
       sed -i -e "s|^ACCESS_TEAM_DOMAIN = \"\"|ACCESS_TEAM_DOMAIN = \"$team\"|" -e "s|^ACCESS_AUD = \"\"|ACCESS_AUD = \"$aud\"|" "$(cat "$work/appdir")/wrangler.toml"
+      access_values="written in the first push"
     fi
   fi
 fi
@@ -227,6 +229,7 @@ if [ "$DRY" = 0 ] && [ -f "$work/appdir" ]; then
   if push_out=$( cd "$dir" && git init -q -b main && git add -A && git "${git_id[@]}" commit -q -m "Start $name from the factory app starter" \
        && git push -q "$GIT_BASE/$repo.git" main 2>&1 ); then
     step_done "Repo [\`$repo\`](https://github.com/$repo) from the app starter"
+    [ -z "$access_values" ] || step_done "Access settings (\`ACCESS_TEAM_DOMAIN\`, \`ACCESS_AUD\`) in \`wrangler.toml\`: $access_values"
   else step_fail "Could not push the app starter to $repo: $(printf '%s' "$push_out" | tr '\n' ' ' | head -c 300 | scrub)"; fi
 elif [ "$DRY" = 0 ] && [ "$repo_exists" = 1 ]; then
   step_done "Repo [\`$repo\`](https://github.com/$repo) (already existed, reused)"
@@ -284,6 +287,57 @@ else
   if [ -n "$pid" ]; then step_done "Linear project [**$project**]($pid)"; else step_fail "Could not create the Linear project $project."; fi
 fi
 [ "$DRY" = 1 ] || linear_ensure_label "$team_id" "New app" "$team_labels" >/dev/null || true
+
+# --- 5b. Repair path (KV-105): the repo's Access settings must match the Access application ----------------------------
+# A repo that already existed never got the first push's values (an earlier run may have failed at the Access step).
+# Compares ACCESS_TEAM_DOMAIN and ACCESS_AUD in wrangler.toml with the application just created or reused; when they are
+# empty or different it opens a PR with the right values (never touching anything else) and a ticket in the app's project.
+if [ "$DRY" = 0 ] && [ "$repo_exists" = 1 ] && [ ! -f "$work/appdir" ]; then
+  if [ -z "$aud" ] || [ -z "$team" ]; then
+    step_fail "Could not check the Access settings of $repo: there is no Cloudflare Access application for $domain whose audience tag and team domain are known (see the errors above), so ACCESS_AUD and ACCESS_TEAM_DOMAIN in wrangler.toml are unchecked."
+  else
+    fix="$work/access-fix"
+    if ! clone_out=$(git clone -q "$GIT_BASE/$repo.git" "$fix" 2>&1); then
+      step_fail "Could not clone $repo to check its Access settings: $(printf '%s' "$clone_out" | tr '\n' ' ' | head -c 300 | scrub)"
+    elif [ ! -f "$fix/wrangler.toml" ] || [ "$(python3 -I "$here/access_vars.py" get "$fix/wrangler.toml")" = none ]; then
+      say "$repo has no ACCESS_TEAM_DOMAIN / ACCESS_AUD in wrangler.toml: nothing to check"
+    else
+      have=$(python3 -I "$here/access_vars.py" get "$fix/wrangler.toml")
+      if [ "$have" = "$team"$'\t'"$aud" ]; then
+        access_values="already right"
+        step_done "Access settings in \`wrangler.toml\` of \`$repo\` already match the Access application (nothing changed)"
+      else
+        marker="new-app-access:$name:$aud"
+        branch="access-settings-$name"
+        existing_pr=$(gh pr list -R "$repo" --head "$branch" --state open --json url --jq '.[0].url // empty' 2>/dev/null) || existing_pr=""
+        out=$(file_ticket "$(jq -nc --arg p "$project" --arg r "$repo" --arg id "$IDENTIFIER" --arg m "$marker" --arg t "$team" '
+          {project: $p, title: "Fill in the Access settings in wrangler.toml", goal: "`ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `wrangler.toml` of `\($r)` are empty or differ from the Cloudflare Access application, so every `/api` route answers 503. Opened by the new app workflow for \($id).",
+           acceptance: ["`ACCESS_TEAM_DOMAIN` is `\($t)` and `ACCESS_AUD` is the application'"'"'s audience tag in `[vars]`", "Nothing else in `wrangler.toml` changes"],
+           agent_notes: $m, state: "todo", dedup: true, dedup_marker: $m, related: [$id]}')")
+        ident=$(awk '{print $2}' <<<"$out")
+        if [ -z "$ident" ]; then step_fail "Could not create the ticket for the Access settings PR in project $project."
+        elif [ -n "$existing_pr" ]; then
+          access_values="fixed through a PR: $existing_pr"; step_done "Access settings of \`$repo\` differ from the Access application: PR [$ident]($existing_pr) is already open (reused)"
+        else
+          branch="$(tr '[:upper:]' '[:lower:]' <<<"$ident")-fill-in-access-settings"
+          cd "$fix"
+          git checkout -q -b "$branch"
+          python3 -I "$here/access_vars.py" set wrangler.toml "$team" "$aud" >/dev/null
+          if push_out=$(git add wrangler.toml && git "${git_id[@]}" commit -q -m "$ident: Fill in the Access settings" 2>&1 && git push -q -f origin "$branch" 2>&1); then
+            if gh_run pr create -R "$repo" --head "$branch" --base main --title "$ident: Fill in the Access settings" --label agent-built --body "$(printf '## Summary\nSets `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in `[vars]` of `wrangler.toml` to the values of the Cloudflare Access application for `%s`. They were empty or different, so every `/api` route answered 503. Opened by the new app workflow for %s. Nothing else in the file changes.\n\n## How I tested it\nThe workflow compared the file with the Access application (team domain and audience tag).\n\n## Risks\nNone known: only the two values change.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' "$domain" "$IDENTIFIER")"; then url=$(tail -n 1 <<<"$GH_OUT"); else url=""; fi
+            if [ -n "$url" ]; then
+              access_values="fixed through a PR: $url"
+              step_done "Access settings of \`$repo\` were empty or different: PR [$ident]($url) sets \`ACCESS_TEAM_DOMAIN\` and \`ACCESS_AUD\`"
+              linear_comment "$ident" "🏭 Pull request: $url."
+              linear_set_state "$ident" "In Review"
+            else step_fail "Could not open the Access settings PR in $repo: $(gh_err "GitHub App: Repository permissions → Pull requests (Read and write), on $repo")"; fi
+          else step_fail "Could not push the Access settings branch to $repo: $(printf '%s' "$push_out" | tr '\n' ' ' | head -c 300 | scrub)"; fi
+          cd "$here"
+        fi
+      fi
+    fi
+  fi
+fi
 
 # --- 6. Factory wiring PR and its ticket -----------------------------------------------------------------------
 wire_ident=""

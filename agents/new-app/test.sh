@@ -70,6 +70,8 @@ case "$*" in
     git init -q --bare -b main "$BASE/kmverburg/my-notes.git"; touch "$STATE/repo"; case "$*" in *private=true*) touch "$STATE/private" ;; esac; echo '{}' ;;
   "api repos/kmverburg/my-notes/rulesets") if [ -f "$STATE/ruleset" ]; then echo '[{"name":"main","target":"branch"}]'; else echo '[]'; fi ;;
   "api -X POST repos/kmverburg/my-notes/rulesets"*) cat >> "$STATE/ruleset.json"; touch "$STATE/ruleset" ;;
+  "pr list -R kmverburg/my-notes "*) [ -f "$STATE/pr-app" ] && echo "https://github.com/kmverburg/my-notes/pull/3" ;;
+  "pr create -R kmverburg/my-notes "*) touch "$STATE/pr-app"; echo "https://github.com/kmverburg/my-notes/pull/3" ;;
   "pr list"*) [ -f "$STATE/pr" ] && echo "https://github.com/kmverburg/factory/pull/7" ;;
   "pr create"*) touch "$STATE/pr"; echo "https://github.com/kmverburg/factory/pull/7" ;;
 esac
@@ -200,6 +202,8 @@ check "full: first ticket holds the description" 1 "$(inputs | jq -r 'select(.ti
 check "full: first ticket keeps the whole description and its links" 2 "$(inputs | jq -r 'select(.title | startswith("Build version 1")) | .description' | grep -c '^## Version 1\|(https://linear.app/koenv/issue/KV-92/x)')"
 check "full: manual ticket for the runtime secret" 1 "$(inputs | jq -r .title | grep -c '^Runtime secrets for the new app my-notes$')"
 check "full: comment lists what was created" 1 "$(comments | grep -c 'The new app \*\*my-notes\*\* is set up')"
+check "full: first run writes the values before the first push, no repair PR" 0 "$(count 'pr create.*kmverburg/my-notes' "$GH_LOG")"
+check "full: comment says the values were written in the first push" 1 "$(comments | grep -c ': written in the first push')"
 check "full: New app ticket is Done" 1 "$(count '"s-done"' "$CURL_LOG")"
 
 # Second run: nothing is created twice.
@@ -305,6 +309,81 @@ reset
 FAKE_TOKEN_READ_FAIL=1 CLOUDFLARE_API_TOKEN=cfat_secretvalueWXYZ run
 check "account token: unreadable-permissions hint says Account" 1 "$(last_comment | grep -c 'give the token \*\*Account → API Tokens → Read\*\*')"
 check "account token: error hint says Account, not User" 1 "$(last_comment | grep -c 'Token used: account token .cfat_…WXYZ.\. Permission needed: Cloudflare token: Account → API Tokens → Read')"
+
+# Repair path (KV-105): the repo already exists (an earlier run failed at the Access step), so its Access settings are compared.
+bare="$BASE/kmverburg/my-notes.git"
+seed_repo() { # $1 = team domain, $2 = aud (top-level [vars] only)
+  reset; git init -q --bare -b main "$bare"; touch "$STATE/repo"
+  d=$(mktemp -d); APP_NAME=my-notes APP_DOMAIN=notes.example.com APP_DESCRIPTION=x bash "$here/../app-starter/fill.sh" "$d/app" >/dev/null
+  python3 -I - "$d/app/wrangler.toml" "$1" "$2" <<'PY'
+import sys
+f, team, aud = sys.argv[1:]
+out, v = [], False
+for l in open(f).read().split("\n"):
+    if l.startswith("["): v = l == "[vars]"
+    if v and l.startswith("ACCESS_TEAM_DOMAIN"): l = 'ACCESS_TEAM_DOMAIN = "%s"' % team
+    if v and l.startswith("ACCESS_AUD"): l = 'ACCESS_AUD = "%s"' % aud
+    out.append(l)
+open(f, "w").write("\n".join(out))
+PY
+  ( cd "$d/app" && git init -q -b main && git add -A && git -c user.name=t -c user.email=t@t commit -q -m seed && git push -q "$bare" main ); rm -rf "$d"
+}
+fix_branch() { git --git-dir="$bare" branch --list '*fill-in-access-settings' | tr -d ' *'; }
+seed_repo "" ""
+run
+check "repair, empty: exit ok" 0 "$(count '^exit' "$t/out.txt")"
+check "repair, empty: a ticket in the app's project" 1 "$(inputs | jq -r 'select(.title == "Fill in the Access settings in wrangler.toml") | .projectId' | grep -c 'p-My Notes')"
+check "repair, empty: PR opened in the app repo with the agent-built label" 1 "$(grep 'pr create -R kmverburg/my-notes' "$GH_LOG" | grep -c 'agent-built')"
+check "repair, empty: PR title and branch carry the ticket" 1 "$(grep 'pr create -R kmverburg/my-notes' "$GH_LOG" | grep -c 'KV-[0-9]*: Fill in the Access settings.*--head kv-[0-9]*-fill-in-access-settings\|--head kv-[0-9]*-fill-in-access-settings.*KV-[0-9]*: Fill in the Access settings')"
+check "repair, empty: main is untouched" "seed" "$(git --git-dir="$bare" log -1 --format=%s main)"
+check "repair, empty: top-level values filled in" 2 "$(git --git-dir="$bare" show "$(fix_branch):wrangler.toml" | head -30 | grep -c 'ACCESS_AUD = "aud123"\|ACCESS_TEAM_DOMAIN = "team.cloudflareaccess.com"')"
+check "repair, empty: only those two lines change" "2	2" "$(git --git-dir="$bare" diff --numstat main "$(fix_branch)" | cut -f1,2)"
+check "repair, empty: previews.vars is not touched" 2 "$(git --git-dir="$bare" show "$(fix_branch):wrangler.toml" | sed -n '/previews.vars/,$p' | grep -c '= ""')"
+check "repair, empty: comment links the PR" 1 "$(comments | grep -c 'were empty or different: PR \[KV-[0-9]*\](https://github.com/kmverburg/my-notes/pull/3)')"
+check "repair, empty: New app ticket is Done" 1 "$(count '"s-done"' "$CURL_LOG")"
+# Run again: the open PR is reused, no second ticket, PR or branch.
+run
+check "repair again: no second PR" 0 "$(count 'pr create' "$GH_LOG")"
+check "repair again: no second ticket" 0 "$(inputs | grep -c 'Fill in the Access settings' || true)"
+check "repair again: comment says the PR is already open" 1 "$(comments | grep -c 'already open (reused)')"
+
+seed_repo "team.cloudflareaccess.com" "aud123"
+before=$(git --git-dir="$bare" rev-parse main)
+run
+check "repair, correct: exit ok" 0 "$(count '^exit' "$t/out.txt")"
+check "repair, correct: nothing happens" 0 "$(count 'pr create.*kmverburg/my-notes' "$GH_LOG")"
+check "repair, correct: no branch" "" "$(fix_branch)"
+check "repair, correct: no ticket" 0 "$(inputs | grep -c 'Fill in the Access settings' || true)"
+check "repair, correct: repo untouched" "$before" "$(git --git-dir="$bare" rev-parse main)"
+check "repair, correct: comment says they were already right" 1 "$(comments | grep -c 'already match the Access application')"
+
+seed_repo "old.cloudflareaccess.com" "oldaud"
+run
+check "repair, different: PR opened" 1 "$(count 'pr create -R kmverburg/my-notes' "$GH_LOG")"
+check "repair, different: values replaced" 2 "$(git --git-dir="$bare" show "$(fix_branch):wrangler.toml" | head -30 | grep -c 'ACCESS_AUD = "aud123"\|ACCESS_TEAM_DOMAIN = "team.cloudflareaccess.com"')"
+check "repair, different: old values gone from [vars]" 0 "$(git --git-dir="$bare" show "$(fix_branch):wrangler.toml" | head -30 | grep -c 'oldaud\|old.cloudflareaccess')"
+
+# A repo without these settings (an older app): nothing to compare, no PR.
+seed_repo "" ""
+git clone -q "$bare" "$t/nosettings" && ( cd "$t/nosettings" && grep -v '^ACCESS_' wrangler.toml > w && mv w wrangler.toml && git add -A && git -c user.name=t -c user.email=t@t commit -q -m nosettings && git push -q origin main ) && rm -rf "$t/nosettings"
+run
+check "repair, no settings in the repo: no PR" 0 "$(count 'pr create.*kmverburg/my-notes' "$GH_LOG")"
+
+# Missing Access application (it can't be created): clear error, no PR.
+seed_repo "" ""
+FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
+check "repair, no Access app: no PR" 0 "$(count 'pr create.*kmverburg/my-notes' "$GH_LOG")"
+check "repair, no Access app: clear error" 1 "$(last_comment | grep -c 'Could not check the Access settings of kmverburg/my-notes: there is no Cloudflare Access application for notes.example.com')"
+check "repair, no Access app: Needs Human" 1 "$(count '"s-nh"' "$CURL_LOG")"
+
+# access_vars.py on its own: only [vars] is read and written.
+printf '[vars]\nA = "1"\nACCESS_TEAM_DOMAIN = "x" # c\nACCESS_AUD = ""\n\n[previews.vars]\nACCESS_TEAM_DOMAIN = "p"\nACCESS_AUD = "p"\n' > "$t/v.toml"
+check "access_vars: get reads [vars]" "x	" "$(python3 -I "$here/access_vars.py" get "$t/v.toml")"
+check "access_vars: set changes only [vars]" "changed" "$(python3 -I "$here/access_vars.py" set "$t/v.toml" y z)"
+check "access_vars: result" 'ACCESS_TEAM_DOMAIN = "y" # c|ACCESS_AUD = "z"|ACCESS_TEAM_DOMAIN = "p"|ACCESS_AUD = "p"' "$(grep ACCESS_ "$t/v.toml" | tr '\n' '|' | sed 's/|$//')"
+check "access_vars: same values change nothing" same "$(python3 -I "$here/access_vars.py" set "$t/v.toml" y z)"
+printf '[previews.vars]\nACCESS_AUD = "p"\nACCESS_TEAM_DOMAIN = "p"\n' > "$t/n.toml"
+check "access_vars: only previews.vars means none" none "$(python3 -I "$here/access_vars.py" get "$t/n.toml")"
 
 # Public routes (agents/access/public-paths.json): a path-scoped Bypass application next to the login one.
 echo '{"notes":["/api/hook"]}' > "$t/public.json"

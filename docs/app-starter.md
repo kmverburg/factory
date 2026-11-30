@@ -41,3 +41,5 @@ The script checks the three values, copies the starter into a new (or empty) dir
 
 ## Changing the starter
 Change `templates/app-starter/`, keep `CLAUDE.md` accurate, and run the test above. If the caller template in `templates/app-repo/` changes, copy it to `templates/app-starter/.github/workflows/factory.yml` as well (the test fails if they differ).
+
+- **Guard test:** `tests/access-settings.spec.js` fails when `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` in the top-level `[vars]` of `wrangler.toml` is empty, except in the starter template itself (its package name is still a placeholder). `scripts/access-settings.js` holds the parser.
