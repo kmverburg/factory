@@ -181,3 +181,15 @@ linear_issue_comments() {
 linear_state_of() {
   linear_issue "$1" 2>/dev/null | jq -r '.data.issue.state | select(. != null) | "\(.name)\t\(.type)"' 2>/dev/null || true
 }
+# $1 = repo name ("repo" or "owner/repo", case-insensitive). Prints the Linear project the relay's PROJECT_REPOS maps it to, or nothing.
+# The one list is relay/wrangler.jsonc (JSONC, so no jq); WRANGLER_CONFIG overrides the path.
+factory_project_for_repo() {
+  local here cfg
+  here=$(dirname "${BASH_SOURCE[0]}")
+  cfg=${WRANGLER_CONFIG:-$here/../../relay/wrangler.jsonc}
+  [ -f "$cfg" ] || return 0
+  awk '/"PROJECT_REPOS"/ { on = 1 } on { print } on && /}/ { exit }' "$cfg" \
+    | grep -oE '"[^"]+"[[:space:]]*:[[:space:]]*"[^"]+"' \
+    | sed -E 's/^"([^"]+)"[[:space:]]*:[[:space:]]*"([^"]+)"$/\2\t\1/' \
+    | awk -F'\t' -v want="$1" 'BEGIN { sub(/^.*\//, "", want); want = tolower(want) } { r = $1; sub(/^.*\//, "", r); if (tolower(r) == want) { print $2; exit } }'
+}

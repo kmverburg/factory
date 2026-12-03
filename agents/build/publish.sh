@@ -4,8 +4,27 @@ set -eo pipefail
 source "$FACTORY_DIR/agents/lib/linear.sh"
 source "$FACTORY_DIR/agents/lib/issue-writer.sh"
 source "$FACTORY_DIR/agents/lib/conflicts.sh"
+source "$FACTORY_DIR/agents/lib/reroute.sh"
 run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 gh label create needs-human --color D93F0B --description "Factory wants a human to look" --force >/dev/null
+
+# The ticket belongs in another app repo: move it to that repo's project and start it again there, once (docs/rerouting.md).
+# Not a question for Koen, so no Human involved label. A second "wrong repo", or a repo we can't route to, goes to Needs Human.
+if [ -s .factory/MOVE_TO.md ] && [ ! -s .factory/QUESTIONS.md ]; then
+  move_repo=$(head -n1 .factory/MOVE_TO.md | tr -d '`*' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
+  if [ "$EVENT_TYPE" = "factory-build" ]; then
+    move_result=$(linear_reroute "$ISSUE_IDENTIFIER" "$move_repo") || move_result=failed
+  else move_result="fix-round"; fi
+  case "$move_result" in
+    moved*) echo "Re-routed $ISSUE_IDENTIFIER to ${move_result#moved }"; exit 0 ;;
+    again) why="The builder says the change belongs in \`$move_repo\`, but this ticket was already moved to another project once and is not moved again. Which repo is right? Move the ticket to its project yourself if needed." ;;
+    same) why="The builder says the change belongs in \`$move_repo\`, which is the repo this ticket is already built in. It needs a decision on what to change where." ;;
+    unknown) why="The builder says the change belongs in \`$move_repo\`, but that repo has no Linear project in the relay's PROJECT_REPOS, so the ticket can't be moved automatically." ;;
+    fix-round) why="While fixing the pull request the builder found that the change belongs in \`$move_repo\`. A ticket with an open pull request is not re-routed automatically." ;;
+    *) why="The builder says the change belongs in \`$move_repo\`, but moving the ticket in Linear failed." ;;
+  esac
+  printf '%s\n' "$why" > .factory/QUESTIONS.md
+fi
 
 # Real manual work: separate tickets for Koen that block this one, which waits in Blocked until they are Done.
 if [ -s .factory/MANUAL_TASKS.json ] && [ ! -s .factory/QUESTIONS.md ] \

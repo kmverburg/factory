@@ -129,6 +129,7 @@ stateDiagram-v2
   AgentWorking --> InReview: PR opened and approved
   AgentWorking --> NeedsHuman: questions, escalation or failed run
   AgentWorking --> Blocked: builder needs manual work
+  AgentWorking --> AgentReady: wrong repo, moved to the right project (once)
   InReview --> AgentWorking: fix round (reviewer, or Koen's comment)
   InReview --> NeedsHuman: reviewer escalates
   InReview --> Done: auto-merge, or Koen approves
@@ -143,4 +144,4 @@ stateDiagram-v2
 
 **Where Koen is needed:** moving Triage and Todo tickets to Agent Ready, answering questions in **Needs Human**, approving or changing escalated PRs (any workflow, security, schema or large change always escalates), and the manual tickets (**Blocked** tickets wait for him). Everything else, including low-risk merges, runs without him.
 
-**What moves a ticket:** the relay (Agent Ready, Blocked releases, answers), the builder and reviewer scripts (Agent Working, In Review, Needs Human, Conflicts) and Linear's GitHub integration (Done when the PR is merged). The hourly stuck check retries a run that died and hands anything stuck twice to Needs Human. See the README's "How decisions are made" and [health check](health-check.md#stuck-tickets-and-prs-hourly).
+**What moves a ticket:** the relay (Agent Ready, Blocked releases, answers), the builder and reviewer scripts (Agent Working, In Review, Needs Human, Conflicts; the builder also re-routes a ticket that sits in the wrong project, see [re-routing](rerouting.md)) and Linear's GitHub integration (Done when the PR is merged). The hourly stuck check retries a run that died and hands anything stuck twice to Needs Human. See the README's "How decisions are made" and [health check](health-check.md#stuck-tickets-and-prs-hourly).

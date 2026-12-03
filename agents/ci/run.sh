@@ -17,7 +17,7 @@ step "no direct commentCreate" no_direct_comments
 step "no growing data as a jq argument" bash agents/ci/check-argv.sh
 step "jq filters compile" bash agents/ci/check-jq.sh
 step "smoke tests (publish scripts)" bash agents/ci/smoke-test.sh
-tests=(agents/scout/test.sh agents/deps/test.sh agents/watch/test.sh agents/health/test.sh agents/health/test-stuck.sh agents/secrets/test.sh agents/lib/test.sh agents/lib/test-issue-writer.sh
+tests=(agents/scout/test.sh agents/deps/test.sh agents/watch/test.sh agents/health/test.sh agents/health/test-stuck.sh agents/secrets/test.sh agents/lib/test.sh agents/lib/test-issue-writer.sh agents/lib/test-reroute.sh
   agents/issue-writer/test.sh agents/review/test.sh agents/review/test-recheck.sh agents/review/test-learn.sh agents/sync/test.sh agents/update/test.sh agents/approve/test.sh agents/report/test.sh agents/retry/test.sh agents/build/test.sh agents/app-starter/test.sh agents/usage/test.sh agents/new-app/test.sh agents/access/test.sh agents/insights/test.sh agents/ci/test-argv.sh)
 for t in "${tests[@]}"; do step "$t" bash "$t"; done
 # A test script that isn't listed above would never run in CI.

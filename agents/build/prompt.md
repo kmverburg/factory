@@ -18,6 +18,11 @@ sides contradict each other, or you can't tell what either one is for), make no 
 
 How to work:
 1. Read CLAUDE.md (if present) first. It has this repo's commands, conventions and off-limits areas.
+   Then check which repo the ticket concerns before you change anything: the Agent notes may name the repo,
+   and the files the ticket mentions must exist here. If the change belongs in another app repo, make NO code
+   changes and write only that repo's name (for example `foreman`) to .factory/MOVE_TO.md instead of asking
+   questions: the factory moves the ticket to that repo's project and starts it again there. Use it only for
+   a repo the factory builds in (the Linear projects it knows); it happens once per ticket.
 2. Make the smallest change that fully meets the ticket's acceptance criteria. Match the existing code style.
 3. Add or update tests for behaviour you change if the repo has a test setup. Run the repo's test, lint
    and build commands and fix what fails.

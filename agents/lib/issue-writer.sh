@@ -192,21 +192,29 @@ issue_write() {
   echo "created $ident $url"
 }
 
-# $1 = source issue, $2 = JSON file with [{title, goal, acceptance, out_of_scope, agent_notes}] (a plain "description" is used as the goal),
+# $1 = source issue, $2 = JSON file with [{title, goal, acceptance, out_of_scope, agent_notes, repo}] (repo optional: the repo it belongs to; a plain "description" is used as the goal),
 # $3 = footer, $4 = optional "blocking": the new tickets are manual work that blocks the source issue.
 # Creates the tickets through issue_write (same team and project as the source, Todo, Origin › Agent, no duplicates of open follow-ups)
 # and prints a markdown line per ticket.
 linear_create_follow_ups() {
-  local data ctx item spec out ident url
+  local data ctx item spec out ident url repo project item_ctx note other
   data=$(linear_issue "$1") || { echo "::warning::Linear lookup failed" >&2; return 0; }
   ctx=$(jq -c '.data.issue | {id: (.project.id // null), team: .team}' <<<"$data")
   [ "$(jq -r '.team.id // empty' <<<"$ctx")" != "" ] || return 0
   while IFS= read -r item; do
-    spec=$(jq -c --arg f "$3" --arg src "$(jq -r '.data.issue.identifier' <<<"$data")" '
-      {title, goal: (.goal // .description // ""), acceptance, out_of_scope, agent_notes, footer: $f,
+    # A follow-up can name the repo it belongs to ("repo"): it goes to that repo's project (PROJECT_REPOS). A repo that is
+    # not in the list, or whose project can't be found, keeps the ticket in the source's project, with a note in the description.
+    repo=$(jq -r '.repo // empty' <<<"$item"); item_ctx=$ctx; note=""
+    if [ -n "$repo" ]; then
+      project=$(factory_project_for_repo "$repo")
+      if [ -n "$project" ] && other=$(linear_project_context "$project" 2>/dev/null) && [ -n "$other" ]; then item_ctx=$other
+      else note="_Note: the reviewer meant the repo \`$repo\`, which has no Linear project in the relay's PROJECT_REPOS, so this ticket was filed in the project of the ticket it came from. It may belong elsewhere._"; fi
+    fi
+    spec=$(jq -c --arg f "$3" --arg src "$(jq -r '.data.issue.identifier' <<<"$data")" --arg note "$note" '
+      {title, goal: ((.goal // .description // "") + (if $note != "" then "\n\n" + $note else "" end)), acceptance, out_of_scope, agent_notes, footer: $f,
        origin: "Agent", state: "todo", labels: ["factory:follow-up"], dedup: true,
        dedup_comment: ("The reviewer proposed this again (follow-up to " + $src + ").")}' <<<"$item")
-    out=$(issue_write "$spec" "$ctx") || true
+    out=$(issue_write "$spec" "$item_ctx") || true
     case "$out" in
       "created "*) read -r _ ident url <<<"$out"; echo "- [$ident]($url): $(jq -r .title <<<"$item")" ;;
       "duplicate "*) echo "::notice::Skipped duplicate follow-up: $(jq -r .title <<<"$item")" >&2 ;;

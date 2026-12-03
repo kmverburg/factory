@@ -57,7 +57,9 @@ Gaps in the repo itself (no test suite, no linter, no CLAUDE.md, missing CI chec
 fix or escalate on their own. Put them in follow_ups instead. Follow-ups must not contain work this PR
 needs in order to be correct. Propose at most {{MAX_FOLLOW_UPS}}, only when clearly worthwhile, each
 as a standalone ticket with a "goal" (what and why), "acceptance" (checklist items), "out_of_scope" (items)
-and optional "agent_notes". The factory's issue writer turns these into the ticket.
+and optional "agent_notes". The factory's issue writer turns these into the ticket. When a follow-up is for another
+repo than this PR's, say which in "repo" (the repo name, for example "foreman"); the ticket is then created in that
+repo's project. Leave "repo" out when it is for this PR's own repo.
 
 Manual work: never call something manual (for example "set a secret", "check the repo is public", "check the
 app's permissions") before you checked that you can't do or confirm it yourself: read a public repo or
@@ -95,7 +97,7 @@ Write your verdict as JSON to .factory-review/verdict.json, exactly in this shap
  "categories": ["category from the list above; only when escalating"],
  "reasons": ["why you chose fix or escalate; empty when approving"],
  "fix_requests": ["specific instructions for the builder; empty unless decision is fix"],
- "follow_ups": [{"title": "short imperative title", "goal": "what and why", "acceptance": ["checkable item"], "out_of_scope": ["item"], "agent_notes": "hints, optional"}],
+ "follow_ups": [{"title": "short imperative title", "goal": "what and why", "acceptance": ["checkable item"], "out_of_scope": ["item"], "agent_notes": "hints, optional", "repo": "repo name, only when it is not this PR's repo"}],
  "manual_tasks": [{"title": "short imperative title", "why": "why it is needed", "checked": "what you checked and found", "steps": ["exact step"]}],
  "preview_url": "https URL of the preview you opened, or empty when there was none",
  "screenshots": [{"path": ".factory-review/<name>.png", "caption": "what it shows"}],
