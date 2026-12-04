@@ -145,4 +145,28 @@ check "follow-up: markdown line" "- [KV-90](https://linear.app/KV-90): Add tests
 check "follow-up: Todo, Origin Agent, nobody assigned" 's-todo ["o-agent","l-new"] null' "$(created_input | jq -r '"\(.stateId) \(.labelIds | tojson) \(.assigneeId // null)"')"
 has "follow-up: footer" "Found by the reviewer." "$(created_input | jq -r .description)"
 rm -f "$CALLS.fu"
+
+# A follow-up for another repo goes to that repo's project (PROJECT_REPOS); an unknown repo falls back, with a note.
+WR=$(mktemp); trap 'rm -f "$CALLS" "$WR"' EXIT
+printf '%s\n' '{' '  "vars": {' '    // comment' '    "PROJECT_REPOS": {' '      "Factory": "factory",' '      "Foreman": "kmverburg/foreman"' '    }' '  },' '  "previews": { "vars": { "PROJECT_REPOS": {} } }' '}' > "$WR"
+export WRANGLER_CONFIG=$WR
+check "repo map: bare name" Foreman "$(factory_project_for_repo foreman)"
+check "repo map: owner/repo, any case" Foreman "$(factory_project_for_repo Kmverburg/FOREMAN)"
+check "repo map: unknown repo" "" "$(factory_project_for_repo nothing)"
+FCTX=$(jq -c '. + {id: "p-foreman", name: "Foreman"}' <<<"$CTX")
+linear_issue() { echo "{\"data\":{\"issue\":{\"id\":\"uuid-KV-8\",\"identifier\":\"KV-8\",\"project\":{\"id\":\"p1\"},\"team\":$(jq -c .team <<<"$CTX")}}}"; }
+linear_project_context() { if [ "$1" = Foreman ]; then echo "$FCTX"; fi; }
+printf '%s' '[{"title":"Report counts","goal":"Foreman should report counts.","repo":"foreman"}]' > "$CALLS.fu"
+OPEN='[]'; : > "$CALLS"; OUT=$(linear_create_follow_ups KV-8 "$CALLS.fu" "F" 2>/dev/null)
+check "follow-up for another repo: created in its project" p-foreman "$(created_input | jq -r .projectId)"
+check "follow-up for another repo: no fallback note" 0 "$(created_input | jq -r .description | grep -c 'PROJECT_REPOS' || true)"
+printf '%s' '[{"title":"Do a thing","goal":"A thing.","repo":"mystery"}]' > "$CALLS.fu"
+: > "$CALLS"; OUT=$(linear_create_follow_ups KV-8 "$CALLS.fu" "F" 2>/dev/null)
+check "follow-up for an unknown repo: source project" p1 "$(created_input | jq -r .projectId)"
+has "follow-up for an unknown repo: says so in the description" 'the repo `mystery`, which has no Linear project' "$(created_input | jq -r .description)"
+printf '%s' '[{"title":"Own repo","goal":"Here."}]' > "$CALLS.fu"
+: > "$CALLS"; OUT=$(linear_create_follow_ups KV-8 "$CALLS.fu" "F" 2>/dev/null)
+check "follow-up without repo: source project, no note" "p1 0" "$(created_input | jq -r '"\(.projectId) \(.description | contains("PROJECT_REPOS") | if . then 1 else 0 end)"')"
+rm -f "$CALLS.fu"
+unset WRANGLER_CONFIG
 exit $fail

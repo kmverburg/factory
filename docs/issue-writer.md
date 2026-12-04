@@ -29,7 +29,7 @@ footer                    (for example the signature, or Koen's original words)
 
 ## Who uses it
 
-- The reviewer's follow-ups (`agents/review/publish.sh` → `linear_create_follow_ups`): Todo, Origin › Agent, `factory:follow-up`, deduplicated by title.
+- The reviewer's follow-ups (`agents/review/publish.sh` → `linear_create_follow_ups`): Todo, Origin › Agent, `factory:follow-up`, deduplicated by title. A follow-up can name the repo it belongs to (`repo`, default: the PR's own repo): the ticket is then created in the Linear project that repo maps to in the relay's `PROJECT_REPOS` (`relay/wrangler.jsonc`, the one list; `factory_project_for_repo` in `agents/lib/linear.sh`). A repo that is not in the list keeps the ticket in the source ticket's project, with a note in its description.
 - The log scout (`agents/scout/scout.sh`): Triage, `source:logs`. It matches open tickets by signature itself first (to post its richer "seen again" comment), then lets the writer create the rest.
 - The caller sync (`agents/sync/sync-caller.sh`): Needs Human, Delivery › Human involved.
 - The health check (`agents/health/health.sh`): Todo, `factory:health`. It updates its own open ticket in place with the same format.

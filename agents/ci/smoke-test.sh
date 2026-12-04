@@ -28,6 +28,10 @@ cat > "$fd/agents/lib/issue-writer.sh" <<'STUB'
 linear_create_follow_ups() { echo "linear_create_follow_ups $1" >> "$LINEAR_LOG"; jq -r '.[] | "- KV-9 " + .title' "$2"; }
 linear_create_manual_tickets() { echo "linear_create_manual_tickets $1 $3" >> "$LINEAR_LOG"; jq -r '.[] | "- KV-8 " + .title' "$2"; }
 STUB
+# Re-routing: $REROUTE_RESULT is what linear_reroute answers ("moved Foreman" when unset); the real one is tested in lib/test-reroute.sh.
+cat > "$fd/agents/lib/reroute.sh" <<'STUB'
+linear_reroute() { echo "linear_reroute $1 $2" >> "$LINEAR_LOG"; echo "${REROUTE_RESULT:-moved Foreman}"; }
+STUB
 cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
@@ -165,6 +169,13 @@ check "build new PR: Linear comment links it" 1 "$(count 'pull/7' "$tmp/ba.linea
 check "build questions: exit code" 0 "$(build bq 'echo "Which colour?" > .factory/QUESTIONS.md')"
 check "build questions: Linear moved to Needs Human" 1 "$(count 'linear_set_state KV-1 Needs Human' "$tmp/bq.linear")"
 check "build questions: nothing pushed" 0 "$(count 'git push' "$tmp/bq.gh")"
+check "build re-route: exit code" 0 "$(build br 'echo foreman > .factory/MOVE_TO.md')"
+check "build re-route: ticket re-routed to the repo" 1 "$(count 'linear_reroute KV-1 foreman' "$tmp/br.linear")"
+check "build re-route: not Needs Human, no Human involved" 0 "$(grep -cE 'Needs Human|Human involved' "$tmp/br.linear" || true)"
+check "build re-route: nothing pushed" 0 "$(count 'git push' "$tmp/br.gh")"
+check "build second wrong repo: exit code" 0 "$(build bw 'echo foreman > .factory/MOVE_TO.md' REROUTE_RESULT=again)"
+check "build second wrong repo: Needs Human" 1 "$(count 'linear_set_state KV-1 Needs Human' "$tmp/bw.linear")"
+check "build second wrong repo: explained on the ticket" 1 "$(count 'already moved' "$tmp/bw.linear")"
 check "build manual tasks: exit code" 0 "$(build bm 'echo "[{\"title\":\"Add secret\",\"why\":\"w\",\"steps\":[\"s\"]}]" > .factory/MANUAL_TASKS.json')"
 check "build manual tasks: blocking ticket created" 1 "$(count 'linear_create_manual_tickets KV-1 blocking' "$tmp/bm.linear")"
 check "build no changes: Needs Human" 1 "$(build bn 'true' >/dev/null; count 'linear_set_state KV-1 Needs Human' "$tmp/bn.linear")"
