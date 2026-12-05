@@ -7,7 +7,7 @@ const persist = fs.mkdtempSync(path.join(os.tmpdir(), 'app-test-'));
 const PORT = 8788;
 // Worker log lines (console output of wrangler dev) go to a file the tests can read.
 process.env.APP_TEST_LOG = path.join(os.tmpdir(), 'app-worker-test.log');
-const vars = wranglerVars().map((v) => `'${v}'`).join(' ');
+const vars = [...wranglerVars(), '--var', 'PUBLIC_ROUTES:/api/public-test'].map((v) => `'${v}'`).join(' ');
 module.exports = defineConfig({
   testDir: 'tests',
   workers: 1, // all tests share one local KV store

@@ -53,6 +53,8 @@ Access application with a Bypass policy for it, see [new apps](new-app.md#public
 wrong secret to the route and expects 401 from the Worker; a redirect or 403 files a ticket. It also checks that both
 settings exist. If sends warn about 302 or 403: start the Access workflow (dry run first).
 
+**A public route reserves its whole prefix.** Cloudflare applies an Access exception to everything below the path, so making `/api/usage` public also makes `/api/usage/summary` (the route Foreman's own page uses) public: the more specific application only exists for the exact path, and `/api/usage/…` inherits it. Keep other routes out of that prefix; `public.sh` prints this for every public path.
+
 ### Sending the history (the "Usage backfill" workflow)
 
 Foreman starts with the usage the factory already recorded: GitHub keeps the `factory-usage-*` artifacts for up to 90

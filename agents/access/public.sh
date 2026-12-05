@@ -2,6 +2,8 @@
 # shellcheck disable=SC2154  # perm_cf_* come from lib/cloudflare.sh
 # Makes the public routes of agents/access/public-paths.json public (KV-106): for every path of every app, a path-scoped
 # Cloudflare Access application with a Bypass policy for everyone is created, or reused when it exists. Repeatable.
+# A public path is public together with everything below it (Cloudflare applies the exception to the whole prefix), so keep
+# other routes out of that prefix; the notice is printed for every path. public-paths.json is plain JSON (no comments), so this is documented here and in docs/new-app.md.
 # Usage: bash agents/access/public.sh [--dry-run]
 # Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID; optional PUBLIC_PATHS_FILE, CF_API.
 set -eo pipefail
@@ -24,6 +26,7 @@ while IFS=$'\t' read -r key path; do
   [ -n "$domain" ] || { echo "::warning::$key: its Access application has no domain"; fail=1; continue; }
   if cf_ensure_public_path "$apps" "$domain$path" "$key public route $path" "$([ "$DRY" = 1 ] && echo dry)"; then
     echo "$([ "$DRY" = 1 ] && echo "dry run: ")$domain$path: $PUBLIC_NOTE (Bypass for everyone)"
+    echo "$([ "$DRY" = 1 ] && echo "dry run: ")Note: $domain$path is public, including everything below it ($path/…): Cloudflare applies the exception to the whole prefix. Keep other routes out of that prefix."
   else echo "::error::$key: $PUBLIC_ERR"; fail=1; fi
 done < <(jq -r 'to_entries[] | .key as $k | .value[] | [$k, .] | @tsv' "$FILE")
 exit $fail

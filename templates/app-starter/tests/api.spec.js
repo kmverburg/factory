@@ -61,3 +61,14 @@ test('client error reports are capped and validated', async ({ request }) => {
   expect((await request.post('/api/log', { headers: H, data: 'not json' })).status()).toBe(400);
   expect((await request.get('/api/log', { headers: H })).status()).toBe(405);
 });
+
+test('everything below a public route answers 404, with or without login', async ({ playwright, baseURL, request }) => {
+  const anon = await playwright.request.newContext({ baseURL, extraHTTPHeaders: { 'Cf-Access-Jwt-Assertion': '' } });
+  for (const p of ['/api/public-test/summary', '/api/public-test/a/b']) {
+    expect((await anon.get(p)).status(), p).toBe(404);
+    expect((await request.get(p)).status(), p + ' (logged in)').toBe(404);
+  }
+  // The route itself and look-alike prefixes are not reserved.
+  expect((await anon.get('/api/public-test')).status()).toBe(403);
+  expect((await anon.get('/api/public-testing/x')).status()).toBe(403);
+});
