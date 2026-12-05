@@ -15,6 +15,7 @@ CTX_NO_TRIAGE=$(jq -c '.team.states.nodes |= map(select(.type != "triage"))' <<<
 linear_gql() {
   case "$1" in
     *"users(first"*) echo '{"data":{"users":{"nodes":[{"id":"u-koen"}]}}}' ;;
+    *"includeArchived: true"*) jq -nc --argjson o "${ANY:-[]}" --arg m "$(jq -r .m <<<"$2")" '{data: {issues: {nodes: ($o | map(select(.description | contains($m))))}}}' ;;
     *"issues(first: 250"*) if [ "$OPEN" = NONE ]; then echo '{"data":{}}'; else echo "{\"data\":{\"issues\":{\"nodes\":${OPEN:-[]}}}}"; fi ;;
     *"issue(id"*) jq -nc --arg id "$(jq -r .id <<<"$2")" '{data: {issue: {id: ("uuid-" + $id), identifier: $id, team: {states: {nodes: [{id: "s-blocked", name: "Blocked", type: "unstarted"}]}}}}}' ;;
     *issueCreate*) echo "issueCreate	$(jq -c . <<<"$2")" >> "$CALLS"; echo '{"data":{"issueCreate":{"issue":{"identifier":"KV-90","url":"https://linear.app/KV-90"}}}}' ;;
@@ -97,6 +98,20 @@ run "$(jq -c '. + {dedup_marker: "Signature: `logsig-1`", dedup_comment: "Again"
 check "dedup by marker: comment text" "🏭 Again" "$(grep '^comment' "$CALLS" | cut -f2- | jq -r .b)"
 run "$(jq -c '. + {dedup_marker: "Signature: `logsig-2`"}' <<<"$BASE")"
 check "dedup: another marker creates the ticket" 1 "$(grep -c '^issueCreate' "$CALLS")"
+# dedup_any_status: a closed ticket with the marker is reused untouched
+ANY='[{"id":"u9","identifier":"KV-9","url":"https://linear.app/KV-9","title":"Other","description":"new-app-v1:KV-1","state":{"name":"Done"}}]'
+ANYSPEC=$(jq -c '. + {dedup: true, dedup_any_status: true, dedup_marker: "new-app-v1:KV-1", state: "blocked", blocked_by: ["KV-5"]}' <<<"$BASE")
+for st in Done Canceled Duplicate Todo; do
+  ANY=$(jq -c --arg s "$st" 'map(.state.name = $s)' <<<"$ANY")
+  run "$ANYSPEC"
+  check "any status ($st): reused, nothing created" 0 "$(grep -c '^issueCreate' "$CALLS")"
+  check "any status ($st): output has the status" "duplicate KV-9 https://linear.app/KV-9 $st" "$OUT"
+  check "any status ($st): no comment, update or relation" 0 "$(grep -c '^comment\|^update\|^relation' "$CALLS")"
+done
+ANY='[]'; run "$ANYSPEC"
+check "any status: none exists, ticket created" 1 "$(grep -c '^issueCreate' "$CALLS")"
+ANY='[{"id":"u9","identifier":"KV-9","url":"u","title":"Other","description":"new-app-v1:KV-2","state":{"name":"Done"}}]'; run "$ANYSPEC"
+check "any status: another marker creates the ticket" 1 "$(grep -c '^issueCreate' "$CALLS")"
 OPEN=NONE; run "$(jq -c '. + {dedup: true}' <<<"$BASE")"
 check "dedup: no list of open tickets means no ticket" 0 "$(grep -c '^issueCreate' "$CALLS")"
 OPEN='[]'

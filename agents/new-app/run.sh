@@ -360,7 +360,7 @@ else
     out=$(file_ticket "$(jq -nc --arg id "$IDENTIFIER" --arg p "$project" --arg r "$repo" --arg m "$marker" '
       {project: "Factory", title: "Add \($p) to the factory", goal: "Wire the new app \($p) (`\($r)`) into the factory: the relay'"'"'s PROJECT_REPOS and the log scout'"'"'s app list. Opened by the new app workflow for \($id).",
        acceptance: ["\($p) is in `PROJECT_REPOS` in `relay/wrangler.jsonc`", "\($p) is in `agents/scout/apps.json`"], agent_notes: $m,
-       state: "todo", dedup: true, dedup_marker: $m, related: [$id]}')")
+       state: "todo", dedup: true, dedup_any_status: true, dedup_marker: $m, related: [$id]}')")
     wire_ident=$(awk '{print $2}' <<<"$out")
     if [ -z "$wire_ident" ]; then step_fail "Could not create the ticket for the factory wiring PR."
     elif [ -n "$existing_pr" ]; then step_done "Factory wiring PR [$wire_ident]($existing_pr) (already open, reused)"
@@ -389,14 +389,15 @@ if [ "$DRY" = 1 ]; then
 else
   blockers=$(jq -nc --arg w "$wire_ident" '[$w | select(. != "")]')
   out=$(file_ticket "$(jq -nc --arg p "$project" --arg t "$build_title" --arg d "$details" --arg dom "$domain" --arg n "$name" --arg id "$IDENTIFIER" --arg m "$marker" --argjson b "$blockers" '
-    {project: $p, title: $t, origin: "Human", labels: ["Auto-start"], dedup: true, dedup_marker: $m, related: [$id],
+    {project: $p, title: $t, origin: "Human", labels: ["Auto-start"], dedup: true, dedup_any_status: true, dedup_marker: $m, related: [$id],
      goal: ("Build the first working version of **\($n)** (served on `\($dom)`). Starting point, from the New app ticket \($id):\n\n" + $d),
      acceptance: ["The app does what the description above asks.", "The start page and API of the app starter are replaced or extended accordingly, with tests.", "The login stays on every `/api` route."],
      out_of_scope: ["Changing the factory itself."],
      agent_notes: ("The repo comes from the app starter: read its `CLAUDE.md` first. " + $m),
      state: (if ($b | length) > 0 then "blocked" else "todo" end), blocked_by: $b}')")
   case "$out" in
-    created*|duplicate*) step_done "First ticket [$(awk '{print $2}' <<<"$out")]($(awk '{print $3}' <<<"$out")): $build_title$([ -n "$wire_ident" ] && echo ", Blocked by $wire_ident (starts when the wiring PR is merged)")" ;;
+    duplicate*) step_done "Build version 1 already exists: [$(awk '{print $2}' <<<"$out")]($(awk '{print $3}' <<<"$out")) ($(cut -d' ' -f4- <<<"$out")), reused; nothing created and its status is unchanged" ;;
+    created*) step_done "First ticket [$(awk '{print $2}' <<<"$out")]($(awk '{print $3}' <<<"$out")): $build_title$([ -n "$wire_ident" ] && echo ", Blocked by $wire_ident (starts when the wiring PR is merged)")" ;;
     *) step_fail "Could not create the ticket \"$build_title\"." ;;
   esac
 fi
@@ -407,7 +408,7 @@ if [ "$secrets" != "[]" ]; then
   if [ "$DRY" = 1 ]; then would "file a manual ticket for the runtime secrets: $(jq -r 'join(", ")' <<<"$secrets")"
   else
     sjson=$(jq -nc --arg n "$name" --arg id "$IDENTIFIER" --arg r "$repo" --argjson s "$secrets" '
-      {project: "Factory", title: "Runtime secrets for the new app \($n)", manual: true, state: "todo", related: [$id], dedup: true, dedup_marker: ("new-app-secrets:" + $n),
+      {project: "Factory", title: "Runtime secrets for the new app \($n)", manual: true, state: "todo", related: [$id], dedup: true, dedup_any_status: true, dedup_marker: ("new-app-secrets:" + $n),
        goal: ("The description of \($id) mentions secrets that only \($n) needs at runtime. The factory has no access to their values: " + ($s | map("`\(.)`") | join(", ")) + "."),
        steps: (["Get the value of each secret: " + ($s | join(", ")) + "."] + ($s | map("In the Cloudflare dashboard open Workers & Pages → \($n) → Settings → Variables and Secrets and add `\(.)` as a Secret (the Worker exists after the first deploy).")) ),
        checked: "Listed from the Secrets line of the ticket. Organization secrets (Cloudflare, Claude, Linear) already reach every repo, so shared secrets need nothing.", agent_notes: ("new-app-secrets:" + $n)}')
