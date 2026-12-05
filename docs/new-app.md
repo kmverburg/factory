@@ -78,6 +78,8 @@ Every GitHub and Cloudflare call keeps its answer. Every Cloudflare error also n
 ## Running it again, and dry runs
 Every step reuses what exists: the repo (and its `main`, which is never overwritten), the settings and ruleset, the Linear project and label, the Access application (matched by domain), the wiring branch/PR and the tickets (matched by a marker in their description). Running it twice creates nothing twice.
 
+Re-running is safe for the tickets too. Before creating "Build version 1" (marker `new-app-v1:<New app ticket>`), the factory wiring ticket and the runtime secrets ticket, the workflow looks for a ticket with the marker in **any** status: open, Done, Canceled, Duplicate, even archived. A ticket that exists is reused: nothing is created, its status is never changed and it gets no comment. The comment on the New app ticket then says "Build version 1 already exists: KV-xx (status)". Only when none exists is a ticket created. (Building a second version of an app is a normal ticket, not a re-run.)
+
 A dry run only reads and lists what it would create: run the **New app** workflow by hand (Actions → New app → Run workflow, with the ticket id; `dry_run` is on by default), or `bash agents/new-app/run.sh --dry-run` with the environment from the workflow.
 
 ## Needs

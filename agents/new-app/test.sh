@@ -115,6 +115,8 @@ case "$url" in
         else echo '{"data":{"projects":{"nodes":[]}}}'; fi ;;
       *projectCreate*) touch "$STATE/project"; echo '{"data":{"projectCreate":{"project":{"id":"p-new","url":"https://linear.app/p/my-notes"}}}}' ;;
       *"users(first"*) echo '{"data":{"users":{"nodes":[{"id":"u-koen"}]}}}' ;;
+      *"includeArchived: true"*) [ -f "$STATE/tickets" ] || echo '[]' > "$STATE/tickets"; m=$(jq -r .m <<<"$v")
+        echo "{\"data\":{\"issues\":{\"nodes\":$(jq -c --arg m "$m" 'map(select(.description | contains($m)) | . + {state: {name: (.status // "Todo")}})' "$STATE/tickets")}}}" ;;
       *"issues(first: 250"*) [ -f "$STATE/tickets" ] || echo '[]' > "$STATE/tickets"; echo "{\"data\":{\"issues\":{\"nodes\":$(cat "$STATE/tickets")}}}" ;;
       *issueCreate*) n=$(( $(cat "$STATE/counter" 2>/dev/null || echo 99) + 1 )); echo $n > "$STATE/counter"
         [ -f "$STATE/tickets" ] || echo '[]' > "$STATE/tickets"
@@ -219,6 +221,17 @@ check "again: Access app not changed" 0 "$(grep -c '^PUT https://api.cloudflare'
 check "again: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
 check "again: no tickets created" 0 "$(count 'issueCreate' "$CURL_LOG")"
 check "again: still Done" 1 "$(count '"s-done"' "$CURL_LOG")"
+check "again: comment says Build version 1 already exists" 1 "$(last_comment | grep -c 'Build version 1 already exists: \[KV-[0-9]*\](https://linear.app/KV-[0-9]*) (Todo)')"
+
+# Closed tickets are reused too: Done, Canceled, Duplicate; nothing is created and no status changes.
+for st in Done Canceled Duplicate; do
+  jq -c --arg st "$st" 'map(if (.description | contains("new-app-v1:")) then .status = $st else . end)' "$STATE/tickets" > "$STATE/tickets.new" && mv "$STATE/tickets.new" "$STATE/tickets"
+  run
+  check "again with Build version 1 $st: nothing created" 0 "$(count 'issueCreate' "$CURL_LOG")"
+  check "again with Build version 1 $st: comment names the status" 1 "$(last_comment | grep -c "Build version 1 already exists: .* ($st)")"
+  v1_uuid=$(jq -r '.[] | select(.description | contains("new-app-v1:")) | .id' "$STATE/tickets")
+  check "again with Build version 1 $st: its status is not changed" 0 "$(grep issueUpdate "$CURL_LOG" | grep -c "\"$v1_uuid\"" || true)"
+done
 
 # Public by default.
 check "full: no private warning" 0 "$(last_comment | grep -c 'is \*\*private\*\*' || true)"

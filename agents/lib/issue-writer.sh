@@ -23,7 +23,9 @@
 #     "update": "KV-7",                 rewrite this existing ticket (title, description, project, labels, assignee) instead of creating one;
 #                                       its state only changes when "state" is given, its other labels are kept, no deduplication
 #     "dedup": true, "dedup_marker": "text that is in the description of a ticket about the same thing",
-#     "dedup_comment": "comment for an existing ticket (default: the goal)"
+#     "dedup_comment": "comment for an existing ticket (default: the goal)",
+#     "dedup_any_status": true,         look for the marker (required) in tickets of any status (Done, Canceled, Duplicate, archived too);
+#                                       a found ticket is reused untouched: no comment, no status change; prints "duplicate IDENT url STATUS"
 #   }
 #   CTX = {id, team: {id, states: {nodes}, labels: {nodes}}} (what linear_project_context prints); looked up from "project" when absent.
 # Never moves a ticket to Agent Ready. Prints "created IDENT url", "duplicate IDENT url" or "refused REASON", or nothing (with a warning on stderr).
@@ -107,14 +109,23 @@ issue_write() {
 
   # Deduplication: an open ticket in the same project with the same title or marker gets a comment instead.
   if [ -z "$update" ] && [ "$(jq -r '(.dedup // false) or ((.dedup_marker // "") != "")' <<<"$spec")" = true ]; then
-    open=$(linear_gql 'query($t: ID!, $p: ID) { issues(first: 250, filter: { team: { id: { eq: $t } }, project: { id: { eq: $p } }, state: { type: { nin: ["completed", "canceled"] } } }) { nodes { id identifier url title description } } }' \
-      "$(jq -n --arg t "$team_id" --arg p "$project_id" '{t: $t, p: (if $p == "" then null else $p end)}')" | jq -c '.data.issues.nodes // empty') || open=""
+    if [ "$(jq -r '(.dedup_any_status // false) and ((.dedup_marker // "") != "")' <<<"$spec")" = true ]; then
+      open=$(linear_gql 'query($t: ID!, $p: ID, $m: String!) { issues(first: 50, includeArchived: true, filter: { team: { id: { eq: $t } }, project: { id: { eq: $p } }, description: { contains: $m } }) { nodes { id identifier url title description state { name } } } }' \
+        "$(jq -n --arg t "$team_id" --arg p "$project_id" --arg m "$(jq -r .dedup_marker <<<"$spec")" '{t: $t, p: (if $p == "" then null else $p end), m: $m}')" | jq -c '.data.issues.nodes // empty') || open=""
+    else
+      open=$(linear_gql 'query($t: ID!, $p: ID) { issues(first: 250, filter: { team: { id: { eq: $t } }, project: { id: { eq: $p } }, state: { type: { nin: ["completed", "canceled"] } } }) { nodes { id identifier url title description } } }' \
+        "$(jq -n --arg t "$team_id" --arg p "$project_id" '{t: $t, p: (if $p == "" then null else $p end)}')" | jq -c '.data.issues.nodes // empty') || open=""
+    fi
     if [ -z "$open" ]; then echo "::warning::Could not list the open tickets; not creating '$title' to avoid a duplicate" >&2; return 0; fi
     dup=$(jq -c --argjson s "$spec" '
       [.[] | select((($s.dedup // false) and ((.title | ascii_downcase) == ($s.title | ascii_downcase)))
                     or ((($s.dedup_marker // "") != "") and ((.description // "") | contains($s.dedup_marker))))][0] // empty' <<<"$open")
     if [ -n "$dup" ]; then
       dup_id=$(jq -r .id <<<"$dup"); dup_ident=$(jq -r .identifier <<<"$dup"); dup_url=$(jq -r .url <<<"$dup")
+      if [ "$(jq -r '(.dedup_any_status // false) and ((.dedup_marker // "") != "")' <<<"$spec")" = true ]; then
+        echo "duplicate $dup_ident $dup_url $(jq -r '.state.name // "unknown"' <<<"$dup")"
+        return 0
+      fi
       comment=$(jq -r '.dedup_comment // ("Found again: " + (.goal // .title))' <<<"$spec")
       linear_comment_on_id "$dup_id" "$comment"
       echo "duplicate $dup_ident $dup_url"
