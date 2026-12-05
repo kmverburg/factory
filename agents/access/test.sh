@@ -82,12 +82,14 @@ pub() { bash "$here/public.sh" "$@" > "$t/out" 2>&1; echo $? > "$t/code"; }
 reset; pub --dry-run
 check "public dry run: exit ok" 0 "$(cat "$t/code")"
 check "public dry run: says it would create" 1 "$(grep -c 'dry run: foreman.example.com/api/usage: would create' "$t/out")"
+check "public dry run: warns that everything below is public too" 1 "$(grep -c 'foreman.example.com/api/usage is public, including everything below it (/api/usage/…)' "$t/out")"
 check "public dry run: writes nothing" 0 "$(grep -c '^\(POST\|PUT\|DELETE\)' "$LOG" || true)"
 reset; pub
 check "public: exit ok" 0 "$(cat "$t/code")"
 check "public: created for the domain plus the path" 1 "$(calls '^POST /accounts/acc/access/apps .*"domain":"foreman.example.com/api/usage"')"
 check "public: Bypass policy for everyone" 1 "$(calls '^POST /accounts/acc/access/apps .*"decision":"bypass".*"include":\[{"everyone":{}}\]')"
 check "public: self-hosted application" 1 "$(calls '^POST /accounts/acc/access/apps .*"type":"self_hosted"')"
+check "public: warns that everything below is public too" 1 "$(grep -c 'foreman.example.com/api/usage is public, including everything below it (/api/usage/…)' "$t/out")"
 check "public: output says created" 1 "$(grep -c 'foreman.example.com/api/usage: created' "$t/out")"
 check "public: the login application is untouched" 0 "$(calls '^\(PUT\|DELETE\)')"
 : > "$LOG"; pub
@@ -113,8 +115,8 @@ check "public: an application that does not bypass is an error" 1 "$(grep -c 'ha
 # The real public-paths.json: both Foreman ingest routes get a Bypass application (KV-112).
 unset PUBLIC_PATHS_FILE; reset; pub
 check "real file: exit ok" 0 "$(cat "$t/code")"
-check "real file: /api/usage is made public" 1 "$(grep -c 'foreman.example.com/api/usage' "$t/out")"
-check "real file: /api/ticket-records is made public" 1 "$(grep -c 'foreman.example.com/api/ticket-records' "$t/out")"
+check "real file: /api/usage is made public" 1 "$(grep -c 'foreman.example.com/api/usage: ' "$t/out")"
+check "real file: /api/ticket-records is made public" 1 "$(grep -c 'foreman.example.com/api/ticket-records: ' "$t/out")"
 check "real file: /api/ticket-records is listed for foreman" true "$(jq -r '.foreman | index("/api/ticket-records") != null' "$here/public-paths.json")"
 # The Access workflow runs by itself when that file changes on main (a push trigger limited to that file), and a push is no dry run.
 wf="$here/../../.github/workflows/access.yml"

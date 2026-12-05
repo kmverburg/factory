@@ -32,6 +32,7 @@ The token is valid for 12 hours; restart `npm run dev` for a new one.
 - Keep the page in `public/index.html`; match its compact style. No new libraries or build tools unless a ticket asks.
 - Put user text in the page with `textContent`, never `innerHTML`.
 - Every new `/api/` route goes through the Access check in `handle()` in `src/worker.js` (it already does for everything below it); add API tests for it, including the response without login.
+- A public route (outside the Cloudflare login, listed in the factory's `agents/access/public-paths.json`) reserves its whole prefix: Cloudflare applies the Access exception to everything below the path too, so making `/api/usage` public also makes `/api/usage/summary` public. Keep other routes out of that prefix. The Worker answers 404 to everything below a public route before doing anything else (`PUBLIC_ROUTES` in `src/worker.js`); add a new public route to that list, with a test.
 - Keep the stored data backwards compatible: handle fields that are missing in older saved data.
 
 ## Logging

@@ -9,6 +9,15 @@ let envTag;
 const log = (level, message, route, status, extra = {}) =>
   console[level](JSON.stringify({ level, message, route, status, ...(envTag ? { env: envTag } : {}), ...extra }));
 
+// Public routes (outside the Cloudflare login, listed in the factory's agents/access/public-paths.json).
+// Cloudflare applies that exception to everything below the path too, so the whole prefix is reserved:
+// anything below a public route answers 404 before any other work. Keep other routes out of these prefixes.
+// PUBLIC_ROUTES (env, comma separated) adds routes; the tests use it.
+const PUBLIC_ROUTES = [];
+const belowPublicRoute = (route, env) =>
+  [...PUBLIC_ROUTES, ...(env.PUBLIC_ROUTES ? env.PUBLIC_ROUTES.split(',') : [])]
+    .some((p) => p && route.startsWith(p.replace(/\/+$/, '') + '/'));
+
 const MAX_REPORT = 4096;
 const MAX_ITEMS = 200;
 const cut = (v, n) => (typeof v === 'string' ? v.slice(0, n) : undefined);
@@ -68,6 +77,7 @@ export default {
   async fetch(req, env) {
     envTag = env.APP_ENV;
     const route = new URL(req.url).pathname;
+    if (belowPublicRoute(route, env)) return new Response('Not found', { status: 404 });
     if (!route.startsWith('/api/')) return env.ASSETS.fetch(req);
     const t0 = Date.now();
     let res;
