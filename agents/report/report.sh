@@ -37,6 +37,14 @@ echo "$(jq length "$issues_file") ticket(s) updated in the last 14 days" >&2
 
 report=$(jq -nc --argjson n "$now" --slurpfile i "$issues_file" '{now: $n, issues: $i[0]}' | jq -c -L "$here/../insights" -f "$here/compute.jq")
 
+# Scheduled factory runs that failed in the week (the health check can't report its own failure, docs/health-check.md).
+# Counted from GitHub when a token and repo are known; left out of the note otherwise. Never fails the report.
+sched_failed=""
+if [ -n "$GH_TOKEN" ] && [ -n "${FACTORY_REPO:-$GITHUB_REPOSITORY}" ] && command -v gh >/dev/null; then
+  sched_failed=$(gh api "repos/${FACTORY_REPO:-$GITHUB_REPOSITORY}/actions/runs?event=schedule&status=failure&created=>=$(date -u -d "@$((now - 7 * 86400))" +%F)&per_page=1" --jq .total_count 2>/dev/null) || sched_failed=""
+  case "$sched_failed" in ''|*[!0-9]*) sched_failed="" ;; esac
+fi
+
 suggestions=""
 if [ -z "$REPORT_NO_LLM" ] && command -v claude >/dev/null; then
   p=$(<"$here/prompt.md"); numbers=$(jq -c '{autonomous_pct: .this.autonomous_pct, previous_autonomous_pct: .prev.autonomous_pct, finished: .this.finished,
@@ -52,7 +60,7 @@ if [ -z "$suggestions" ]; then
     else ($t.escalation_reasons[0:3] | map("- \(.count) of \($t.escalations) escalations: \(.reason). Check whether this can be handled without a human.") | join("\n")) end)' <<<"$report")
 fi
 
-body=$(jq -nr --argjson r "$report" --arg s "$suggestions" --arg d "$today" --arg l "${FOREMAN_URL%/}" '{report: $r, suggestions: $s, date: $d, link: $l}' | jq -r -f "$here/render.jq")  # small: the report has a few numbers
+body=$(jq -nr --argjson r "$report" --arg s "$suggestions" --arg d "$today" --arg l "${FOREMAN_URL%/}" --arg f "$sched_failed" '{report: $r, suggestions: $s, date: $d, link: $l, scheduled_failed: $f}' | jq -r -f "$here/render.jq")  # small: the report has a few numbers
 health=$(jq -r .health <<<"$report")
 if [ -n "$DRY_RUN" ]; then
   echo "--- would post as a project update on $PROJECT (health: $health)"; echo "$body"; exit 0

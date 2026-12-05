@@ -46,6 +46,7 @@ run_checks() {
   else
     echo "No GitHub token: skipped the GitHub, Cloudflare and Linear link checks (the FACTORY_APP secrets check reports why)." >&2
   fi
+  [ -z "$GH_TOKEN" ] || check_scheduled_workflows
   if [ -n "$LINEAR_API_KEY" ]; then check_linear_queries; else echo "No LINEAR_API_KEY: skipped the Linear query checks." >&2; fi
 }
 

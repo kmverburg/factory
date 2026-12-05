@@ -399,3 +399,67 @@ check_linear_queries() {
   finish linear-queries "Linear queries fail against the real API" \
     "A query the relay or an agent sends is rejected by Linear (too complex, renamed field, missing permission). Fix the query in \`relay/src/index.ts\` or \`agents/lib/linear.sh\`, like KOE-32 did."
 }
+
+# ---------- Scheduled workflows ----------
+
+# $1 = workflow file. Prints how often it runs, in minutes: the shortest gap its `cron:` lines allow (an approximation
+# that is exact for the shapes used here: every N minutes, hourly, daily, weekly, monthly). Prints nothing without a schedule.
+schedule_interval() {
+  grep -E '^[[:space:]]*-[[:space:]]*cron:' "$1" | sed -E 's/^[^"]*"([^"]*)".*$/\1/' | while read -r min hour dom _ dow; do
+    case "$min" in \*/*) echo "${min#*/}" ;;
+      *) case "$hour" in \*) echo 60 ;; \*/*) echo $((${hour#*/} * 60)) ;;
+           *) if [ "$dow" != '*' ]; then echo 10080; elif [ "$dom" != '*' ]; then echo 43200; else echo 1440; fi ;;
+         esac ;;
+    esac
+  done | sort -n | head -n1
+}
+
+# $1 = workflow file (path), uses $SCHEDULE_NOW (epoch). One result per scheduled workflow: `scheduled-<name>`.
+# Ignored: cancelled, skipped and in-progress runs. A job that runs more than once a day is flagged only when its two latest
+# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval.
+check_scheduled_workflow() {
+  local path=$1 file name interval need runs failing last stale title
+  file=$(basename "$path"); name=$(sed -nE 's/^name:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/p' "$path" | head -n1); name=${name:-$file}
+  interval=$(schedule_interval "$path"); [ -n "$interval" ] || return 0
+  need=1; [ "$interval" -lt 1440 ] && need=2
+  runs=$(gh api "repos/$FACTORY_REPO/actions/workflows/$file/runs?per_page=30" 2>/dev/null) || runs=""
+  if ! jq -e '.workflow_runs | type == "array"' <<<"$runs" >/dev/null 2>&1; then skip "scheduled-$file" "could not read its runs"; return 0; fi
+  # Finished runs that say something: success, failure, timed_out. Newest first.
+  failing=$(jq -c --argjson n "$need" '[.workflow_runs[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse
+    | if length >= $n and ([.[0:$n][] | select(.conclusion != "success")] | length) == $n then .[0] else empty end' <<<"$runs")
+  if [ -n "$failing" ]; then
+    local url msg job step ann since
+    url=$(jq -r .html_url <<<"$failing")
+    ann=$(gh api "repos/$FACTORY_REPO/actions/runs/$(jq -r .id <<<"$failing")/jobs" --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")][0] | "\(.id)\t\(.name)\t\([.steps[]? | select(.conclusion == "failure")][0].name // "")"' 2>/dev/null) || ann=""
+    job=$(cut -f1 <<<"$ann"); msg=""
+    [ -z "$job" ] || msg=$(gh api "repos/$FACTORY_REPO/check-runs/$job/annotations" --jq '[.[] | select(.annotation_level == "failure")][0].message // .[0].message // empty' 2>/dev/null | head -n1 | cut -c1-300) || msg=""
+    step=$(cut -f2- <<<"$ann" | tr '\t' ' ')
+    # Since when: the oldest run of the unbroken row of failures (finished runs only), within the runs read.
+    since=$(jq -r '[.workflow_runs[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse
+      | (map(.conclusion == "success") | index(true)) as $i | (if $i == null then . else .[0:$i] end) | last | .created_at[0:10]' <<<"$runs")
+    if [ -n "$msg" ]; then msg="failed: \`$msg\`"; else msg="failed (no error line in the run's annotations)"; fi
+    problem "The latest run of *$name* (\`$file\`) $msg. Run: $url. Failing since $since."
+    [ -z "$step" ] || problem "Failed job and step: $step."
+  fi
+  title="$name failed"
+  if [ "${#PROBLEMS[@]}" -eq 0 ]; then
+    last=$(jq -r '[.workflow_runs[] | .created_at] | sort | last // empty' <<<"$runs")
+    if [ -n "$last" ]; then
+      stale=$(( SCHEDULE_NOW - $(date -u -d "$last" +%s) ))
+      if [ "$stale" -gt $((interval * 120)) ]; then problem "*$name* (\`$file\`) hasn't run since ${last%%T*}, more than twice its normal interval ($interval minutes). GitHub can pause schedules of repositories without recent activity: check Actions → $name, and push a commit or re-enable the workflow."; title="$name hasn't run"; fi
+    fi
+  fi
+  finish "scheduled-${file%.yml}" "$title" \
+    "Open the run, read the failing step's log and fix the cause (or re-enable the schedule under Actions → $name if GitHub paused it). Never fixed by this check: it only reports."
+}
+
+check_scheduled_workflows() {
+  local f
+  SCHEDULE_NOW=${HEALTH_NOW:-$(date -u +%s)}
+  for f in "${SCHEDULE_DIR:-$ROOT/.github/workflows}"/*.yml; do
+    [ -f "$f" ] && grep -qE '^[[:space:]]*-[[:space:]]*cron:' "$f" || continue
+    # The health check can't report its own failure (docs/health-check.md): its result would need the very run that failed.
+    [ "$(basename "$f")" != health.yml ] || continue
+    check_scheduled_workflow "$f"
+  done
+}
