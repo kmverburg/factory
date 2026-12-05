@@ -6,6 +6,7 @@ fail=0
 check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$2', got '$3'"; fail=1; fi; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 now=$(date -u -d 2026-11-23T08:00:00Z +%s)   # a Monday; this week = 16 to 23 Nov, the week before = 9 to 16 Nov
+unset GH_TOKEN GITHUB_REPOSITORY FACTORY_REPO   # the report only asks GitHub when a test sets them
 
 L() { jq -nc --arg g "$1" --arg n "$2" '{group: $g, name: $n}'; }
 cat > "$tmp/issues.json" <<J
@@ -50,6 +51,11 @@ check "short note: at most 20 lines" 1 "$([ "$(wc -l <<<"$out")" -le 20 ] && ech
 check "short note: no Foreman link without FOREMAN_URL" 1 "$(grep -c "^Details, trends and lists are in Foreman's Performance screen" <<<"$out" || true)"
 out2=$(FOREMAN_URL=https://foreman.test/ REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>/dev/null)
 check "short note: link to Foreman" 1 "$(grep -c '\[Foreman, Performance screen\](https://foreman.test)' <<<"$out2" || true)"
+mkdir -p "$tmp/bin"; printf '#!/usr/bin/env bash\necho "$*" >> "$GH_LOG"\necho 3\n' > "$tmp/bin/gh"; chmod +x "$tmp/bin/gh"
+out3=$(PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" GH_TOKEN=x GITHUB_REPOSITORY=o/factory REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>/dev/null)
+check "scheduled runs: the failed ones of the week are counted" 1 "$(grep -c '^- Scheduled runs failed this week: 3' <<<"$out3" || true)"
+check "scheduled runs: asks GitHub for failed scheduled runs of the last 7 days" 1 "$(grep -c 'event=schedule&status=failure&created=>=2026-11-16' "$tmp/gh.log" || true)"
+check "scheduled runs: left out without a token" 0 "$(grep -c 'Scheduled runs failed' <<<"$out" || true)"
 check "dry run posts nothing" 0 "$(grep -c 'Posted' <<<"$out" || true)"
 
 empty=$(jq -nc --argjson n "$now" '{now: $n, issues: []}' | jq -c -L "$here/../insights" -f "$here/compute.jq")

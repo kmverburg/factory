@@ -17,6 +17,7 @@ Each check is a result with an id; a failed one becomes one ticket.
 | `access-settings-<repo>` | `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` in the top-level `[vars]` of the app's `wrangler.toml` equal the team domain and audience tag of its Access application; empty or different values make every `/api` route answer 503 ("<App>'s API answers 503 because Access isn't configured"). The fix is a PR; running the new app workflow again opens it ([repair path](new-app.md#repair-path-for-the-access-settings)). Skipped, with a note, when there is no token, no `wrangler.toml` with these settings or no matching application |
 | `linear-<repo>` | the last agent PR merged more than 2 hours ago has a Linear ticket that links it and is Done |
 | `secret-<NAME>` | every secret the workflows use is set, has the right format (length, prefix) and passes one harmless API call: Linear `viewer`, Cloudflare token verify, GitHub app token creation |
+| `scheduled-<workflow>` | one per workflow in `.github/workflows/` that has a `schedule:` trigger (read from the files, not a fixed list), see [Scheduled workflows](#scheduled-workflows) |
 | `linear-queries` | every GraphQL **query** in `agents/lib/linear.sh` and `relay/src/index.ts` runs against the real Linear API, with sample values from the *Factory* project, and succeeds. This catches problems the tests (which fake Linear) can't, like [KOE-32](https://linear.app/koenv/issue/KV-32/bug-relay-doesnt-release-blocked-tickets-when-their-blocker-is-done)'s oversized query |
 
 Existing tickets are found by the `Health check: <id>` marker among all open tickets of the project, with or without the label; the label is added (and created if the team has none) when missing.
@@ -24,6 +25,18 @@ Existing tickets are found by the `Health check: <id>` marker among all open tic
 Repos come from the relay's `PROJECT_REPOS`; a repo's Worker name comes from `agents/scout/apps.json` (the factory's own from `relay/wrangler.jsonc`). A new query is found by itself, but a new *variable name* needs a sample value in `check_linear_queries` (`agents/health/checks.sh`); until then the check fails and says so. Mutations are never run. The test fails if another file starts calling the Linear API.
 
 A check that can't run because its prerequisite is already reported (no GitHub token, no Linear key) is skipped, so one root cause makes one ticket.
+
+## Scheduled workflows
+
+A scheduled factory job can fail without anyone noticing (the first Monday run of the weekly report failed with "Argument list too long", KV-120, and nothing said so). `check_scheduled_workflows` (`agents/health/checks.sh`) reads every workflow file with a `cron:` line and looks at its latest runs (`GET /repos/{repo}/actions/workflows/{file}/runs`, scheduled or started by hand). Each gets the result `scheduled-<file name without .yml>`, so a failure is one ticket "Factory health: <workflow name> failed", found again by its marker, created through the issue writer with **Origin › Agent**, and commented once when a later run succeeds, like every other check.
+
+- **Failed** means the latest finished run is `failure` or `timed_out`. The ticket has the run link, the first error line of the failed job's check-run annotations (or says there is none), the failed job and step, and since when it has been failing (the oldest run of the unbroken row of failures among the last 30 runs).
+- **Jobs that run more than once a day** (deploy watch every 15 minutes, retry every 10, the stuck check every hour) are flagged only when their **two latest finished runs** both failed. Daily and weekly jobs after one failure. The interval is the shortest gap between the workflow's cron lines (every N minutes, hourly, daily, weekly, monthly).
+- **Hasn't run:** a workflow whose latest run (of any kind) is more than twice its interval old is flagged "<workflow> hasn't run since <date>", because GitHub can pause schedules. A workflow without any run yet, or whose runs can't be read, is skipped (with a note in the log), not flagged.
+- **Ignored:** cancelled and skipped runs and runs still in progress; they are not looked at for failure and don't count as a run in the two-in-a-row rule.
+- Only the factory repo is covered; the app repos have no scheduled workflows yet.
+
+**The health check can't report its own failure:** if `health.yml` fails or stops, there is no run left to file the ticket, so it is left out of this check. It is covered by the weekly factory report (`agents/report/`), which adds the line "Scheduled runs failed this week: N" (all failed `schedule` runs in the factory repo in the last 7 days, health check included), and by the stuck check and GitHub's own failure emails. Tests: the "scheduled" cases in `agents/health/test.sh`.
 
 ## Stuck tickets and PRs (hourly)
 

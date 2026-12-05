@@ -37,6 +37,12 @@ case "$*" in
   *"/rules/branches/main"*) printf '%s\n' "${BACKPACK_REQUIRED:-check}" ;;
   *"required_status_checks"*) exit 1 ;;
   *"--jq .allow_auto_merge") echo "${AUTO_MERGE:-true}" ;;
+  *"/actions/workflows/factory.yml/runs"*) ;;
+  *"/actions/workflows/daily.yml/runs"*) printf '%s' "${RUNS_DAILY-}" ;;
+  *"/actions/workflows/freq.yml/runs"*) printf '%s' "${RUNS_FREQ-}" ;;
+  *"/actions/workflows/weekly.yml/runs"*) printf '%s' "${RUNS_WEEKLY-}" ;;
+  *"/actions/runs/"*"/jobs"*) printf '77\tbuild\tRun the thing\n' ;;
+  *"/check-runs/77/annotations"*) printf '%s\n' "${ANNOTATION-Process completed with exit code 1.}" ;;
   *"/actions/workflows/"*) ;;
   *"repos/o/factory/commits"*"/check-runs"*) echo "Workers Builds: factory" ;;
   *"/check-runs"*) printf 'check\nDeploy / check\n' ;;
@@ -92,6 +98,82 @@ run() { : > "$GH_LOG"; : > "$CURL_LOG"; bash "$here/health.sh" "$@" > "$tmp/out.
 
 fcount() { tr '\n' ' ' < "$CURL_LOG" | grep -oP -- "$1" | wc -l | tr -d ' '; }
 mutations() { count "$1" "$CURL_LOG"; }
+
+# Scheduled workflows (KV-121): read from the workflow files in SCHEDULE_DIR; their runs come from the fake gh.
+mkdir -p "$tmp/wf"
+for w in "daily:Daily job:0 5 * * *" "freq:Frequent job:*/15 * * * *" "weekly:Weekly job:0 7 * * 1"; do
+  IFS=: read -r f n c <<<"$w"; printf 'name: %s\non:\n  schedule:\n    - cron: "%s"\n  workflow_dispatch:\n' "$n" "${w#*:*:}" > "$tmp/wf/$f.yml"
+done
+printf 'name: Not scheduled\non:\n  push:\n' > "$tmp/wf/push.yml"
+printf 'name: Factory health check\non:\n  schedule:\n    - cron: "30 4 * * *"\n' > "$tmp/wf/health.yml"
+HEALTH_NOW=$(date -u -d 2026-01-02T12:00:00Z +%s)
+export SCHEDULE_DIR="$tmp/wf" HEALTH_NOW
+# runs "conclusion@date ..." (newest first); "inprogress" and "cancelled" are statuses/conclusions that must be ignored.
+runs() {
+  local out="" r id=100
+  for r in "$@"; do
+    id=$((id + 1))
+    case "${r%@*}" in
+      inprogress) out="$out,{\"id\":$id,\"status\":\"in_progress\",\"conclusion\":null,\"created_at\":\"${r#*@}\",\"html_url\":\"https://gh/run/$id\"}" ;;
+      *) out="$out,{\"id\":$id,\"status\":\"completed\",\"conclusion\":\"${r%@*}\",\"created_at\":\"${r#*@}\",\"html_url\":\"https://gh/run/$id\"}" ;;
+    esac
+  done
+  printf '{"workflow_runs":[%s]}' "${out#,}"
+}
+OKD=$(runs success@2026-01-02T05:00:10Z success@2026-01-01T05:00:10Z)
+OKF=$(runs success@2026-01-02T11:45:00Z success@2026-01-02T11:30:00Z)
+OKW=$(runs success@2025-12-29T07:00:10Z)
+sched() { RUNS_DAILY=${RUNS_DAILY-$OKD} RUNS_FREQ=${RUNS_FREQ-$OKF} RUNS_WEEKLY=${RUNS_WEEKLY-$OKW} run "$@"; }
+
+sched --dry-run
+check "scheduled: only workflows with a cron are checked (not push, not health.yml itself)" 3 "$(count '^ok    scheduled-' "$tmp/out.txt")"
+check "scheduled: healthy jobs pass" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z failure@2026-01-01T05:00:10Z success@2025-12-31T05:00:10Z) sched --dry-run
+check "scheduled: a failed daily job is flagged after one failure" 1 "$(count 'FAIL  scheduled-daily: Daily job failed' "$tmp/out.txt")"
+check "scheduled: the message has the run link" 1 "$(count 'Run: https://gh/run/101' "$tmp/out.txt")"
+check "scheduled: the message has the first annotation line" 1 "$(count 'failed: .Process completed with exit code 1\.' "$tmp/out.txt")"
+check "scheduled: the message says since when" 1 "$(count 'Failing since 2026-01-01' "$tmp/out.txt")"
+RUNS_DAILY=$(runs timed_out@2026-01-02T05:00:10Z success@2026-01-01T05:00:10Z) sched --dry-run
+check "scheduled: a timed out run counts as failed" 1 "$(count 'FAIL  scheduled-daily' "$tmp/out.txt")"
+ANNOTATION='' RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z) sched --dry-run
+check "scheduled: no annotation says so" 1 "$(count 'no error line in the run' "$tmp/out.txt")"
+RUNS_FREQ=$(runs failure@2026-01-02T11:45:00Z success@2026-01-02T11:30:00Z) sched --dry-run
+check "scheduled: one failed run of a frequent job: nothing" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_FREQ=$(runs failure@2026-01-02T11:45:00Z failure@2026-01-02T11:30:00Z success@2026-01-02T11:15:00Z) sched --dry-run
+check "scheduled: two in a row of a frequent job: flagged" 1 "$(count 'FAIL  scheduled-freq: Frequent job failed' "$tmp/out.txt")"
+RUNS_FREQ=$(runs failure@2026-01-02T11:45:00Z cancelled@2026-01-02T11:30:00Z success@2026-01-02T11:15:00Z) sched --dry-run
+check "scheduled: a cancelled run is skipped, not counted as a second failure" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_FREQ=$(runs inprogress@2026-01-02T11:55:00Z failure@2026-01-02T11:45:00Z failure@2026-01-02T11:30:00Z) sched --dry-run
+check "scheduled: a run in progress is ignored (two finished failures still flag)" 1 "$(count 'FAIL  scheduled-freq' "$tmp/out.txt")"
+RUNS_DAILY=$(runs cancelled@2026-01-02T05:00:10Z success@2026-01-01T05:00:10Z) sched --dry-run
+check "scheduled: a cancelled daily run is ignored" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_DAILY=$(runs inprogress@2026-01-02T11:00:00Z success@2026-01-02T05:00:10Z) sched --dry-run
+check "scheduled: an in-progress run is ignored" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_DAILY=$(runs success@2025-12-30T05:00:10Z) sched --dry-run
+check "scheduled: a daily job silent for more than 2 days: flagged" 1 "$(count 'hasn.t run since 2025-12-30' "$tmp/out.txt")"
+check "scheduled: titled as not run" 1 "$(count "FAIL  scheduled-daily: Daily job hasn't run" "$tmp/out.txt")"
+RUNS_DAILY=$(runs success@2026-01-01T05:00:10Z) sched --dry-run
+check "scheduled: a daily job 31 hours ago is fine" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_WEEKLY=$(runs success@2025-12-15T07:00:10Z) sched --dry-run
+check "scheduled: a weekly job silent for 18 days: flagged" 1 "$(count 'FAIL  scheduled-weekly' "$tmp/out.txt")"
+RUNS_FREQ=$(runs success@2026-01-02T08:00:00Z) sched --dry-run
+check "scheduled: a 15-minute job silent for 4 hours: flagged" 1 "$(count 'FAIL  scheduled-freq' "$tmp/out.txt")"
+RUNS_DAILY='' sched --dry-run
+check "scheduled: runs that can't be read are skipped, not failed" 0 "$(count '^ok    scheduled-daily\|FAIL  scheduled-daily' "$tmp/out.txt")"
+RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z) sched
+check "scheduled: a failure becomes a ticket in the Factory project" 1 "$(count 'Factory health: Daily job failed' "$CURL_LOG")"
+check "scheduled: the ticket carries the marker" 1 "$(fcount 'Health check: `scheduled-daily`' | sed 's/^[0-9]*$/1/')"
+SCHED_OPEN='{"data":{"issues":{"nodes":[{"id":"u8","identifier":"KV-60","labels":{"nodes":[{"name":"factory:health"}]},"description":"x\n\nHealth check: `scheduled-daily`\nHealth status: failing (checked 2026-01-01)"}]}}}'
+OPEN_ISSUES=$SCHED_OPEN RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z) sched
+check "scheduled: a still failing job updates its ticket, no new one" 0 "$(mutations issueCreate)"
+OPEN_ISSUES=$SCHED_OPEN sched
+check "scheduled: a recovered job gets one comment" 1 "$(count 'commentCreate' "$CURL_LOG")"
+check "scheduled: the ticket says resolved" 1 "$(count 'Health status: resolved (checked 2026-01-02)' "$CURL_LOG")"
+unset SCHEDULE_DIR
+# With no workflows dir override the real workflows are read; unreadable runs are skipped.
+run --dry-run
+check "scheduled: the real workflow files give no result when their runs can't be read" 0 "$(count '^ok    scheduled-\|FAIL  scheduled-' "$tmp/out.txt")"
+export SCHEDULE_DIR="$tmp/empty-wf"; mkdir -p "$SCHEDULE_DIR"
 
 run
 check "healthy: no failures" "0 of 20 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"

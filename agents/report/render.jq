@@ -7,7 +7,8 @@ def pc: if . == null then "–" else "\(.)%" end;
 + (if ($r.health_reasons | length) > 0 then " (" + ($r.health_reasons | join("; ")) + ")" else "" end) + "\n\n"
 + "- Tickets finished: \($t.finished) (week before: \($p.finished))\n"
 + "- Autonomous share: \($t.autonomous_pct | pc) (week before: \($p.autonomous_pct | pc))\n"
-+ "- Failed runs: \($t.failed_runs) (week before: \($p.failed_runs))\n\n"
++ "- Failed runs: \($t.failed_runs) (week before: \($p.failed_runs))\n"
++ (if (.scheduled_failed // "") != "" then "- Scheduled runs failed this week: \(.scheduled_failed)\n" else "" end) + "\n"
 + .suggestions
 + "\n\n" + (if (.link // "") != "" then "Details, trends and lists: [Foreman, Performance screen](\(.link))." else "Details, trends and lists are in Foreman's Performance screen." end)
 + " Counted from the ticket records in code (docs/insights.md)."

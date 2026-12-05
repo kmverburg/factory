@@ -12,6 +12,7 @@ Every ticket of the Factory team that changed in the last 14 days becomes a **ti
 |---|---|
 | Tickets finished | Records whose `completed_at` falls in the week. |
 | Autonomous share | The `delivery` of those records. Tickets without a Delivery label (not built by the factory) are left out of the share. |
+| Scheduled runs failed | The number of failed `schedule` runs in the factory repo in the last 7 days, from GitHub (`GH_TOKEN` and `GITHUB_REPOSITORY`/`FACTORY_REPO`); left out when unavailable. It covers the daily health check, which can't report its own failure ([health check](health-check.md#scheduled-workflows)). |
 | Failed runs and escalations | The `failures` and `escalations` of the tickets finished in the week (a record has no dates per comment). They also feed Claude's suggestions: top 5 causes and reasons, plus how many finished tickets hit the round limit. |
 
 The other numbers the report used to list (lead time, fix rounds, ideas by origin, per-reason lists) are records fields now and are shown by Foreman.
