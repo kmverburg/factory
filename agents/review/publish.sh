@@ -69,7 +69,8 @@ if [ -f .factory-review/ticket-info.json ]; then
   checks_list > "$DEPS_GATE_CHECKS" 2>/dev/null || echo '[]' > "$DEPS_GATE_CHECKS"
   bash "$FACTORY_DIR/agents/review/deps-gate.sh" || echo '{"applies":false}' > .factory-review/deps-gate.json
   if [ "$(jq -r '.applies and (.eligible | not)' .factory-review/deps-gate.json 2>/dev/null)" = "true" ] && [ "$decision" != "fix" ] && [ "$decision" != "conflict" ]; then
-    jq --argjson g "$(jq '.failed | map("Dependency auto-merge: \(.condition): \(.text)")' .factory-review/deps-gate.json)" \
+    gate_reasons=$(jq -c '.failed | map("Dependency auto-merge: " + .condition + ": " + .text)' .factory-review/deps-gate.json)
+    jq --argjson g "$gate_reasons" \
       '.decision = "escalate" | .reasons = (($g + (.reasons // [])) | .[:3]) | .fix_requests = []
        | .categories = ((.categories // []) + ["dependency-update"])
        | .decision_needed = (if ((.decision_needed // "") | gsub("\\s"; "")) != "" then .decision_needed else "Approve this dependency update yourself? " + $g[0] end)' \

@@ -1,7 +1,7 @@
 # Dependency auto-merge gate (KV-132), one file pair. Input: --slurpfile bl/hl (lockfile at the base / head, [] when missing)
 # and bp/hp (package.json). Output: {changes: [{name, from, to, kind}], problems: [text]}.
 # kind: patch | minor | major | unknown. A version that isn't plain x.y.z (pre-release, range, missing) is unknown.
-def ver: try (capture("^(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)$") | [.a, .b, .c] | map(tonumber)) catch null;
+def ver: ([try (capture("^(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)$") | [.a, .b, .c] | map(tonumber)) catch null] | first) // null;
 def spec: if type == "string" then (sub("^[\\^~]"; "") | ver) else null end;
 def kind($f; $t): ($f | ver) as $a | ($t | ver) as $b
   | if $a == null or $b == null then "unknown"

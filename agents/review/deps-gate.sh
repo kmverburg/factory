@@ -30,7 +30,7 @@ changes='[]'; problems='[]'
 if [ -z "$mb" ]; then problems='["the base branch could not be compared"]'
 else
   while IFS= read -r dir; do
-    [ -n "$dir" ] || continue
+    [ "$dir" = "." ] && dir=""
     show() { git show "$1:$2" 2>/dev/null || true; }
     bp=$(show "$mb" "${dir}package.json"); hp=$(show HEAD "${dir}package.json")
     bl=$(show "$mb" "${dir}package-lock.json"); hl=$(show HEAD "${dir}package-lock.json")
@@ -40,7 +40,7 @@ else
       -f "$here/deps-gate.jq" 2>/dev/null) || res='{"changes":[],"problems":["a dependency file could not be read"]}'
     changes=$(jq -c --argjson r "$res" '. + $r.changes' <<<"$changes")
     problems=$(jq -c --argjson r "$res" '. + $r.problems' <<<"$problems")
-  done < <(grep -E '(^|/)package(-lock)?\.json$' <<<"$files" | sed -E 's#package(-lock)?\.json$##' | sort -u)
+  done < <(grep -E '(^|/)package(-lock)?\.json$' <<<"$files" | sed -E 's#package(-lock)?\.json$##; s#^$#.#' | sort -u)
 fi
 [ "$(jq length <<<"$changes")" != "0" ] || [ "$(jq length <<<"$problems")" != "0" ] || problems='["no dependency version change could be read"]'
 list() { jq -r --arg k "$1" '[.[] | select(.kind == $k) | "\(.name) \(.from) → \(.to)"] | unique | .[:5] | join(", ")' <<<"$changes"; }

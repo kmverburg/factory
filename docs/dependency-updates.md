@@ -26,7 +26,15 @@ Code: `agents/deps/` (`deps.sh`, `target.jq`, `ticket.jq`), workflow `.github/wo
 
 ## Reviewing the PRs
 
-The reviewer's rule stays: dependency changes are escalated, except where Koen has made an exception (see [KV-47](https://linear.app/koenv/issue/KV-47/shorter-escalations-and-learn-from-what-koen-always-approves)). Nothing here changes the reviewer.
+The reviewer's rule stays: dependency changes are escalated, except where Koen has made an exception (see [KV-47](https://linear.app/koenv/issue/KV-47/shorter-escalations-and-learn-from-what-koen-always-approves)) and except the **auto-merge gate** (KV-132, `agents/review/deps-gate.sh` + `deps-gate.jq`). A dependency PR is approved and auto-merged (ticket Done, label Autonomous, counted as an autonomous delivery in the weekly report and Foreman) only when **all** hold:
+
+1. it is a routine PR with only patch bumps, or a security fix;
+2. no dependency jumps a major version (a security fix that needs a major bump goes to Needs Human with a note saying why);
+3. all required checks pass, including the Cloudflare preview build;
+4. the reviewer agent finds nothing wrong;
+5. it changes only dependency files (`package.json` dependency versions and `package-lock.json`), no workflow or source changes.
+
+Minor and major bumps keep the old flow (Needs Human, Koen approves). A missing, pre-release or unparseable version counts as "not patch". When a condition fails the escalation comment names which one. Test: `bash agents/review/test-deps-gate.sh`.
 
 ## Setup
 
