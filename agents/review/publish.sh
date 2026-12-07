@@ -5,6 +5,7 @@ source "$FACTORY_DIR/agents/lib/linear.sh"
 source "$FACTORY_DIR/agents/lib/issue-writer.sh"
 source "$FACTORY_DIR/agents/lib/conflicts.sh"
 source "$FACTORY_DIR/agents/review/workflows.sh"
+source "$FACTORY_DIR/agents/lib/checks.sh"
 v=.factory-review/verdict.json
 pr_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$PR_NUMBER"
 round=${FIX_ROUND:-0}
@@ -60,6 +61,21 @@ if [ "$keep_escalation" = true ] && [ "$decision" != "escalate" ]; then
   jq --arg d "$prev_decision" --arg c "$prev_categories" '
     (if $d != "" then .decision_needed = $d else . end)
     | (if $c != "" then .categories = ($c | split(",")) else . end)' "$v" > "$v.tmp" && mv "$v.tmp" "$v"
+fi
+# Dependency PRs (KV-132, docs/dependency-updates.md): approved only when deps-gate.sh says every auto-merge condition holds;
+# otherwise Koen decides, and the comment names the conditions that failed. Decided here in code, whatever the reviewer said.
+if [ -f .factory-review/ticket-info.json ]; then
+  DEPS_GATE_CHECKS="$RUNNER_TEMP/gate-checks.json"; export DEPS_GATE_CHECKS
+  checks_list > "$DEPS_GATE_CHECKS" 2>/dev/null || echo '[]' > "$DEPS_GATE_CHECKS"
+  bash "$FACTORY_DIR/agents/review/deps-gate.sh" || echo '{"applies":false}' > .factory-review/deps-gate.json
+  if [ "$(jq -r '.applies and (.eligible | not)' .factory-review/deps-gate.json 2>/dev/null)" = "true" ] && [ "$decision" != "fix" ] && [ "$decision" != "conflict" ]; then
+    jq --argjson g "$(jq '.failed | map("Dependency auto-merge: \(.condition): \(.text)")' .factory-review/deps-gate.json)" \
+      '.decision = "escalate" | .reasons = (($g + (.reasons // [])) | .[:3]) | .fix_requests = []
+       | .categories = ((.categories // []) + ["dependency-update"])
+       | .decision_needed = (if ((.decision_needed // "") | gsub("\\s"; "")) != "" then .decision_needed else "Approve this dependency update yourself? " + $g[0] end)' \
+      "$v" > "$v.tmp" && mv "$v.tmp" "$v"
+    decision=escalate
+  fi
 fi
 # Escalation categories: only known ids (categories.json), at least one, so they can be counted (docs/escalation-learning.md).
 # "What you need to decide" is the first thing Koen reads; without one from the reviewer it falls back to the first reason.

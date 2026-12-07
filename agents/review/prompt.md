@@ -15,6 +15,10 @@ Context files in .factory-review/ (read them all):
   that the resolution kept both sides' intent, and that the repo's checks still pass. Add "conflict_note" to the verdict:
   one or two short sentences on how the conflicts were resolved and whether anything changed in what Koen is asked to
   decide. If the PR was escalated before, the factory keeps the escalation whatever you decide.
+- deps-gate.json (if present): the factory's own check of the dependency auto-merge rule for this PR. When "applies" and
+  "eligible" are both true, the PR is a patch-only or security dependency update and the dependency rule below does not
+  apply: judge it like any PR (read the changelogs if you can, check the checks), and approve when nothing is wrong.
+  The factory decides eligibility in code and escalates anything that is not eligible, so never override it.
 - no-follow-ups (if present): this PR is itself a follow-up, so leave follow_ups empty
 Also read CLAUDE.md (if present) for commands, conventions and "Factory review rules".
 
@@ -48,7 +52,7 @@ Decide one of:
 - "escalate": a human must decide. Use it when the PR touches authentication, authorisation, payments,
   secrets, encryption or personal data handling; changes anything under .github/ (always, whatever the
   risk; name the workflows that changed and which secrets they can reach); changes CI, deployment or infrastructure config; adds,
-  removes or upgrades dependencies; changes a database schema or deliberately deletes stored data because
+  removes or upgrades dependencies (except an eligible one, see deps-gate.json); changes a database schema or deliberately deletes stored data because
   the ticket asks for it; changes more than 400 lines (not counting lockfiles and generated files); does
   something different from the ticket, or the ticket is too vague to judge; breaks a "Factory review
   rule" in CLAUDE.md; or you can't verify it works and no fix would change that.
@@ -85,7 +89,7 @@ Escalations must take Koen seconds to read. When you escalate:
 - "categories": every reason category that applies, from this fixed list (the factory counts them to learn what Koen
   always approves): dependency-dev (dev-only dependency), dependency-runtime, schema, data-deletion, infra-config
   (CI, deployment, infrastructure), large-change, off-ticket (different from or vague ticket), unverifiable,
-  failed-check (CI failure outside the code), factory-rule (breaks a Factory review rule), security (authentication,
+  failed-check (CI failure outside the code), dependency-update (a dependency update outside the auto-merge rule; the factory adds this itself), factory-rule (breaks a Factory review rule), security (authentication,
   authorisation, payments, secrets, encryption, personal data), workflow-change (anything under .github/), other.
   Use no other words. Leave "decision_needed" and "categories" empty when you don't escalate.
 

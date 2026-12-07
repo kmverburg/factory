@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Tests for the dependency auto-merge rule (KV-132): deps-gate.sh on real git repos, and publish.sh's use of it.
+# Fake `gh`, no network. Usage: bash agents/review/test-deps-gate.sh
+set -eo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../.." && pwd)
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$2', got '$3'"; fail=1; fi; }
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >> "$GH_LOG"
+GH
+chmod +x "$tmp/bin/gh"
+
+pkg() { # $1 = foo spec, $2 = bar spec
+  printf '{"name":"app","version":"1.0.0","scripts":{"test":"x"},"dependencies":{"foo":"%s"},"devDependencies":{"bar":"%s"}}' "$1" "$2"; }
+lock() { # $1 = foo version, $2 = bar version, $3 = extra package version (optional)
+  printf '{"lockfileVersion":3,"packages":{"":{"name":"app"},"node_modules/foo":{"version":"%s"},"node_modules/bar":{"version":"%s"}%s}}' "$1" "$2" "${3:+,\"node_modules/baz\":{\"version\":\"$3\"}}"; }
+
+# $1 = name, $2 = ticket labels JSON, $3 = ticket description, $4 = checks JSON, $5.. = "path=content" files on the PR branch (base has the defaults).
+# Prints the gate result; the work dir is $tmp/$1.
+gate() {
+  local n=$1 labels=$2 desc=$3 checks=$4; shift 4
+  local w="$tmp/$n"; mkdir -p "$w"; (
+    cd "$w"; git init -q -b main . ; git config user.email t@t; git config user.name t
+    pkg '^1.2.3' '~2.0.0' > package.json; lock 1.2.3 2.0.0 > package-lock.json; echo 'code' > index.js
+    git add -A; git commit -qm base; git update-ref refs/remotes/origin/main HEAD
+    git checkout -q -b pr
+    for kv in "$@"; do mkdir -p "$(dirname "${kv%%=*}")"; printf '%s' "${kv#*=}" > "${kv%%=*}"; done
+    git add -A; git commit -qm pr
+    mkdir -p .factory-review
+    echo '{"baseRefName":"main","files":[]}' > .factory-review/pr.json
+    git diff origin/main...HEAD > .factory-review/diff.patch
+    jq -n --argjson l "$labels" --arg d "$desc" '{labels: $l, description: $d}' > .factory-review/ticket-info.json
+    printf '%s' "$checks" > "$tmp/checks-$n.json"
+    AGENT_PR=true DEPS_GATE_CHECKS="$tmp/checks-$n.json" bash "$here/deps-gate.sh"
+  ); cat "$w/.factory-review/deps-gate.json"; }
+dep='["factory:dependencies","Origin"]'
+sec='Goal\nSignature: `depsig-app-security`'
+routine='Signature: `depsig-app-routine`'
+pass='[{"name":"Workers Builds: app","bucket":"pass"},{"name":"test","bucket":"skipping"}]'
+q() { jq -r "$2" <<<"$1"; }
+
+r=$(gate patch "$dep" "$routine" "$pass" "package.json=$(pkg '^1.2.4' '~2.0.1')" "package-lock.json=$(lock 1.2.4 2.0.1)")
+check "patch only: eligible" true "$(q "$r" .eligible)"
+r=$(gate minor "$dep" "$routine" "$pass" "package.json=$(pkg '^1.3.0' '~2.0.0')" "package-lock.json=$(lock 1.3.0 2.0.0)")
+check "minor: not eligible" false "$(q "$r" .eligible)"
+check "minor: condition named" version "$(q "$r" '.failed[0].condition')"
+check "minor: text names the package" 1 "$(q "$r" '[.failed[] | select(.text | contains("foo 1.2.3 → 1.3.0"))] | length')"
+r=$(gate major "$dep" "Signature: \`depsig-app-major\`" "$pass" "package.json=$(pkg '^2.0.0' '~2.0.0')" "package-lock.json=$(lock 2.0.0 2.0.0)")
+check "major: not eligible" false "$(q "$r" .eligible)"
+check "major: names the major condition" 1 "$(q "$r" '[.failed[] | select(.condition == "major")] | length')"
+r=$(gate secminor "$dep" "$sec" "$pass" "package-lock.json=$(lock 1.3.0 2.0.0)")
+check "security, lockfile only, minor: eligible" true "$(q "$r" .eligible)"
+check "security: flagged" true "$(q "$r" .security)"
+r=$(gate secmajor "$dep" "$sec" "$pass" "package-lock.json=$(lock 2.0.0 2.0.0)")
+check "security with a major bump: not eligible" false "$(q "$r" .eligible)"
+check "security with a major bump: note" 1 "$(q "$r" '[.failed[] | select(.text | test("security fix needs a major"))] | length')"
+check "security with a major bump: note field" 1 "$(q "$r" '.notes | length')"
+r=$(gate badcheck "$dep" "$routine" '[{"name":"Workers Builds: app","bucket":"fail"},{"name":"lint","bucket":"pending"}]' "package-lock.json=$(lock 1.2.4 2.0.0)")
+check "failed check: not eligible" false "$(q "$r" .eligible)"
+check "failed check: names it" 1 "$(q "$r" '[.failed[] | select(.condition == "checks" and (.text | contains("Workers Builds: app (fail)") and contains("lint (pending)")))] | length')"
+r=$(gate src "$dep" "$routine" "$pass" "package-lock.json=$(lock 1.2.4 2.0.0)" "src/app.js=changed")
+check "source file changed: not eligible" false "$(q "$r" .eligible)"
+check "source file: names it" 1 "$(q "$r" '[.failed[] | select(.condition == "files" and (.text | contains("src/app.js")))] | length')"
+r=$(gate wf "$dep" "$routine" "$pass" "package-lock.json=$(lock 1.2.4 2.0.0)" ".github/workflows/x.yml=on: push")
+check "workflow file changed: not eligible" false "$(q "$r" .eligible)"
+r=$(gate pre "$dep" "$routine" "$pass" "package-lock.json=$(lock 1.2.4-beta.1 2.0.0)")
+check "unparseable version: not patch" false "$(q "$r" .eligible)"
+r=$(gate added "$dep" "$routine" "$pass" "package-lock.json=$(lock 1.2.4 2.0.0 1.0.0)")
+check "package added to lockfile: not eligible" false "$(q "$r" .eligible)"
+r=$(gate script "$dep" "$routine" "$pass" "package.json=$(pkg '^1.2.4' '~2.0.0' | jq -c '.scripts.test = "evil"')" "package-lock.json=$(lock 1.2.4 2.0.0)")
+check "package.json scripts changed: not eligible" false "$(q "$r" .eligible)"
+r=$(gate range "$dep" "$routine" "$pass" "package.json=$(pkg '*' '~2.0.0')" "package-lock.json=$(lock 1.2.4 2.0.0)")
+check "spec that is not x.y.z: not eligible" false "$(q "$r" .eligible)"
+r=$(gate nochange "$dep" "$routine" "$pass" "README.md=x")
+check "no version change: not eligible" false "$(q "$r" .eligible)"
+r=$(gate other "[\"Origin\"]" "x" "$pass" "src/app.js=changed")
+check "not a dependency ticket: gate does not apply" false "$(q "$r" .applies)"
+r=$(gate unreadable "$dep" "$routine" "$pass" "package-lock.json=not json")
+check "unreadable lockfile: not eligible" false "$(q "$r" .eligible)"
+
+# publish.sh: $1 = name, $2 = gate scenario (patch|minor), $3 = checks JSON, $4 = reviewer verdict. Prints the decision.
+approve='{"decision":"approve","risk":"low","summary":"s","reasons":[],"fix_requests":[],"follow_ups":[],"checks":"c"}'
+escalate='{"decision":"escalate","risk":"medium","summary":"s","reasons":["Reviewer worry"],"fix_requests":[],"follow_ups":[],"checks":"c","decision_needed":"Fine?","categories":["dependency-dev"]}'
+publish() {
+  local n=p-$1 f=$2 checks=$3
+  case $f in
+    patch) gate "$n" "$dep" "$routine" "$checks" "package-lock.json=$(lock 1.2.4 2.0.0)" >/dev/null ;;
+    minor) gate "$n" "$dep" "$routine" "$checks" "package-lock.json=$(lock 1.3.0 2.0.0)" >/dev/null ;;
+    secmajor) gate "$n" "$dep" "$sec" "$checks" "package-lock.json=$(lock 2.0.0 2.0.0)" >/dev/null ;;
+  esac
+  local w="$tmp/$n"; printf '%s' "$4" > "$w/.factory-review/verdict.json"; : > "$tmp/gh.log"
+  # The fake gh answers `pr checks` with the scenario's checks.
+  cat > "$tmp/bin/gh" <<GH
+#!/usr/bin/env bash
+echo "\$*" >> "$tmp/gh.log"
+case "\$*" in "pr checks"*) cat "$tmp/checks-$n.json" ;; esac
+GH
+  (cd "$w" && PATH="$tmp/bin:$PATH" FACTORY_DIR="$root" RUNNER_TEMP="$tmp" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=o/r \
+    PR_NUMBER=1 AGENT_PR=true IDENTIFIER="" PR_NUMBER=1 MAX_FIX_ROUNDS=2 MAX_FOLLOW_UPS=3 FACTORY_APP_TOKEN=x LINEAR_API_KEY="" \
+    bash "$root/agents/review/publish.sh" >/dev/null)
+  jq -r .decision "$w/.factory-review/verdict.json"
+}
+check "publish: patch, checks pass, reviewer approves -> approve" approve "$(publish a patch "$pass" "$approve")"
+check "publish: patch: auto-merge enabled" 1 "$(grep -c 'pr merge' "$tmp/gh.log" || true)"
+check "publish: patch: agent-approved label" 1 "$(grep -c 'add-label agent-approved' "$tmp/gh.log" || true)"
+check "publish: minor, reviewer approves -> escalate" escalate "$(publish b minor "$pass" "$approve")"
+check "publish: minor: no auto-merge" 0 "$(grep -c 'pr merge' "$tmp/gh.log" || true)"
+check "publish: minor: needs-human label" 1 "$(grep -c 'add-label needs-human' "$tmp/gh.log" || true)"
+check "publish: minor: comment names the condition" 1 "$(grep -c 'Dependency auto-merge: version: Contains a minor bump' "$tmp/comment.md" || true)"
+check "publish: minor: category" 1 "$(jq '[.categories[] | select(. == "dependency-update")] | length' "$tmp/p-b/.factory-review/verdict.json")"
+check "publish: failed check -> escalate" escalate "$(publish c patch '[{"name":"build","bucket":"fail"}]' "$approve")"
+check "publish: failed check: comment names it" 1 "$(grep -c 'Checks not passing: build (fail)' "$tmp/comment.md" || true)"
+check "publish: security with major bump -> escalate" escalate "$(publish d secmajor "$pass" "$approve")"
+check "publish: security major: comment says why" 1 "$(grep -c 'security fix needs a major' "$tmp/comment.md" || true)"
+check "publish: eligible but reviewer escalates -> escalate" escalate "$(publish e patch "$pass" "$escalate")"
+check "publish: eligible, reviewer escalates: no auto-merge" 0 "$(grep -c 'pr merge' "$tmp/gh.log" || true)"
+check "publish: reviewer's own decision_needed is kept" 1 "$(grep -c 'What you need to decide:\*\* Fine?' "$tmp/comment.md" || true)"
+exit $fail
