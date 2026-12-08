@@ -1,6 +1,7 @@
 [
   {"id": "dependency-dev", "label": "adds or upgrades a dev-only dependency", "propose": true},
   {"id": "dependency-runtime", "label": "adds, removes or upgrades a runtime dependency", "propose": true},
+  {"id": "dependency-update", "label": "a dependency update that doesn't meet the auto-merge rule", "propose": false},
   {"id": "schema", "label": "changes a database schema", "propose": true},
   {"id": "data-deletion", "label": "deliberately deletes stored data", "propose": true},
   {"id": "infra-config", "label": "changes CI, deployment or infrastructure config", "propose": true},

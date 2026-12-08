@@ -15,7 +15,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fd="$tmp/factory"; mkdir -p "$fd/agents/lib" "$fd/agents/review" "$fd/agents/build" "$tmp/bin"
 cp "$root"/agents/review/{publish,workflows,learn}.sh "$root"/agents/review/categories.json "$root"/agents/review/learn.jq "$fd/agents/review/"
 cp "$root/agents/build/publish.sh" "$fd/agents/build/"
-cp "$root/agents/lib/conflicts.sh" "$fd/agents/lib/"
+cp "$root/agents/lib/conflicts.sh" "$root/agents/lib/checks.sh" "$fd/agents/lib/"
+cp "$root"/agents/review/deps-gate.{sh,jq} "$fd/agents/review/"
 cat > "$fd/agents/lib/linear.sh" <<'STUB'
 for f in linear_comment linear_set_state linear_set_group_label linear_upload_image; do
   eval "$f() { echo \"$f \$*\" >> \"\$LINEAR_LOG\"; }"
