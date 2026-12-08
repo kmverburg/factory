@@ -27,6 +27,7 @@ is_follow_up=false
 if [ -n "$identifier" ] && issue=$(linear_issue "$identifier") && [ "$(jq -r '.data.issue.id // empty' <<<"$issue")" != "" ]; then
   jq -r '.data.issue | "# \(.identifier): \(.title)\n\n\(.description // "")"' <<<"$issue" > .factory-review/ticket.md
   is_follow_up=$(jq -r --arg l "$FOLLOW_UP_LABEL" '[.data.issue.labels.nodes[].name] | index($l) != null' <<<"$issue")
+  jq '{labels: [.data.issue.labels.nodes[].name], description: (.data.issue.description // "")}' <<<"$issue" > .factory-review/ticket-info.json
   team_id=$(jq -r '.data.issue.team.id' <<<"$issue")
   linear_open_follow_ups "$team_id" > .factory-review/open-follow-ups.md || true
 else
@@ -73,4 +74,13 @@ if [ "$(jq -r '.comments[-1].body // "" | startswith("### 🔧 Builder resolved 
     sed -nE 's/^\*\*What you need to decide:\*\* //p' "$RUNNER_TEMP/last-escalation.md" | head -n1 > .factory-review/previous-decision.txt
     sed -nE 's/.*<!-- factory-escalation: ([^ ]*) -->.*/\1/p' "$RUNNER_TEMP/last-escalation.md" | head -n1 > .factory-review/previous-categories.txt
   fi
+fi
+
+# Dependency auto-merge rule (KV-132): the gate's answer for the reviewer; publish.sh runs it again with the final check results.
+if [ -f .factory-review/ticket-info.json ]; then
+  {
+    export DEPS_GATE_CHECKS="$RUNNER_TEMP/gate-checks.json"
+    checks_list > "$DEPS_GATE_CHECKS"
+    AGENT_PR="$agent_pr" bash "$(dirname "${BASH_SOURCE[0]}")/deps-gate.sh"
+  } || echo "::warning::Dependency gate failed."
 fi
