@@ -416,7 +416,7 @@ schedule_interval() {
 
 # $1 = workflow file (path), uses $SCHEDULE_NOW (epoch). One result per scheduled workflow: `scheduled-<name>`.
 # Ignored: cancelled, skipped and in-progress runs. A job that runs more than once a day is flagged only when its two latest
-# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval plus 60 minutes.
+# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval plus 60 minutes (at least 48 hours for a job that runs more than once a day).
 check_scheduled_workflow() {
   local path=$1 file name interval need runs failing last stale allowed title
   file=$(basename "$path"); name=$(sed -nE 's/^name:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/p' "$path" | head -n1); name=${name:-$file}
@@ -446,10 +446,14 @@ check_scheduled_workflow() {
     last=$(jq -r '[.workflow_runs[] | .created_at] | sort | last // empty' <<<"$runs")
     if [ -n "$last" ]; then
       stale=$(( SCHEDULE_NOW - $(date -u -d "$last" +%s) ))
-      # Allowed gap: twice the interval plus a 60 minute grace, because GitHub starts scheduled runs late (often 10-60 minutes
-      # under load) and drops some. Twice the interval alone was 30 minutes for the 15-minute deploy watch (KV-124, KV-137).
+      # Allowed gap: twice the interval plus a 60 minute grace. For a job that runs more than once a day the gap is at least 48
+      # hours: GitHub throttles the schedules of a repo with little activity to a few runs a day (measured: 8-15 hours between
+      # runs of the 15-minute deploy watch, the 10-minute retry and the hourly stuck check), and still skips some. Twice the
+      # interval was 30 minutes (KV-124); plus 60 minutes was still too short (KV-137, then KV-141, KV-142, KV-143). A
+      # schedule GitHub really paused shows as days without a run, which the 48 hours still catches.
       allowed=$((interval * 120 + 3600))
-      if [ "$stale" -gt "$allowed" ]; then problem "*$name* (\`$file\`) hasn't run since $last, more than its allowed gap of $((allowed / 60)) minutes (twice its $interval minute interval plus 60 minutes for GitHub's start delays). GitHub can pause schedules of repositories without recent activity: check Actions → $name, and push a commit or re-enable the workflow."; title="$name hasn't run"; fi
+      [ "$interval" -ge 1440 ] || [ "$allowed" -ge 172800 ] || allowed=172800
+      if [ "$stale" -gt "$allowed" ]; then problem "*$name* (\`$file\`) hasn't run since $last, more than its allowed gap of $((allowed / 60)) minutes (twice its $interval minute interval plus 60 minutes, at least 48 hours for a job that runs more than once a day, because GitHub throttles schedules). GitHub can pause schedules of repositories without recent activity: check Actions → $name, and push a commit or re-enable the workflow."; title="$name hasn't run"; fi
     fi
   fi
   finish "scheduled-${file%.yml}" "$title" \
