@@ -450,9 +450,40 @@ describe("rough notes in Triage", () => {
     expect(writerDispatches()).toHaveLength(0);
   });
 
-  it("leaves updates alone", async () => {
-    await send(stateChange({ data: { id: "issue-1", state: { type: "triage" } } }));
+  it("leaves updates without a status change alone", async () => {
+    await send(stateChange({ updatedFrom: { title: "old" }, data: { id: "issue-1", labelIds: ["l-human"], state: { type: "triage" } } }));
     expect(writerDispatches()).toHaveLength(0);
+  });
+
+  describe("handing a note back by moving it to Triage again", () => {
+    const back = (labelIds: string[], stateType = "triage") =>
+      stateChange({ updatedFrom: { stateId: "s-other" }, data: { id: "issue-1", labelIds, state: { type: stateType } } });
+
+    it("runs the issue writer again with the current title and description", async () => {
+      issue = makeIssue({ title: "Edited title", description: "backpack: weight per item, in grams", project: null, state: { id: "s-triage", name: "Triage" } });
+      await send(back(["l-human"]));
+      const calls = writerDispatches();
+      expect(calls).toHaveLength(1);
+      expect(calls[0].body.client_payload).toMatchObject({ title: "Edited title", description: "backpack: weight per item, in grams" });
+      expect(labelAdds()).toHaveLength(0);
+      expect(githubCalls().filter((c) => c.body?.event_type === "factory-build")).toHaveLength(0);
+    });
+
+    it("leaves tickets without Origin › Human alone", async () => {
+      await send(back(["l-agent"]));
+      expect(writerDispatches()).toHaveLength(0);
+    });
+
+    it("leaves moves to other statuses alone", async () => {
+      await send(back(["l-human"], "unstarted"));
+      expect(writerDispatches()).toHaveLength(0);
+    });
+
+    it("leaves an already rewritten ticket alone", async () => {
+      issue = makeIssue({ description: "## Goal\nx\n\n> Original note from Koen (title and text as he typed them):", state: { id: "s-triage", name: "Triage" } });
+      await send(back(["l-human"]));
+      expect(writerDispatches()).toHaveLength(0);
+    });
   });
 
   it("does nothing without FACTORY_REPO", async () => {
