@@ -4,7 +4,10 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$here/../.." || exit 1
 fail=0
-step() { echo "::group::$1"; shift; if "$@"; then echo "::endgroup::"; echo "ok   $*"; else echo "::endgroup::"; echo "::error::FAILED: $*"; fail=1; fi; }
+# Tests provoke warnings on purpose; printed as "::warning::" they would become annotations on every run (and the
+# health check would file them as workflow warnings), so they are shown as plain "warning:" lines.
+plain() { sed -E 's/::warning( [^:]*)?::/warning: /g; s/::warning::/warning: /g; s/##\[warning\]/warning: /g'; }
+step() { echo "::group::$1"; shift; if "$@" 2>&1 | plain; [ "${PIPESTATUS[0]}" -eq 0 ]; then echo "::endgroup::"; echo "ok   $*"; else echo "::endgroup::"; echo "::error::FAILED: $*"; fail=1; fi; }
 scripts=$(ls agents/*.sh agents/*/*.sh)
 # shellcheck disable=SC2086
 step "bash -n" bash -c 'for f in '"$(echo $scripts)"'; do bash -n "$f" || exit 1; done'
