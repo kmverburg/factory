@@ -416,7 +416,7 @@ schedule_interval() {
 
 # $1 = workflow file (path), uses $SCHEDULE_NOW (epoch). One result per scheduled workflow: `scheduled-<name>`.
 # Ignored: cancelled, skipped and in-progress runs. A job that runs more than once a day is flagged only when its two latest
-# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval.
+# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval plus 60 minutes.
 check_scheduled_workflow() {
   local path=$1 file name interval need runs failing last stale allowed title
   file=$(basename "$path"); name=$(sed -nE 's/^name:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/p' "$path" | head -n1); name=${name:-$file}
