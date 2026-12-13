@@ -161,13 +161,17 @@ check "scheduled: a daily job 31 hours ago is fine" 0 "$(count 'FAIL  scheduled-
 RUNS_WEEKLY=$(runs success@2025-12-15T07:00:10Z) sched --dry-run
 check "scheduled: a weekly job silent for 18 days: flagged" 1 "$(count 'FAIL  scheduled-weekly' "$tmp/out.txt")"
 RUNS_FREQ=$(runs success@2026-01-02T08:00:00Z) sched --dry-run
-check "scheduled: a 15-minute job silent for 4 hours: flagged" 1 "$(count 'FAIL  scheduled-freq' "$tmp/out.txt")"
+check "scheduled: a 15-minute job silent for 4 hours: not flagged (GitHub throttles schedules, KV-141)" 0 "$(count 'FAIL  scheduled-freq' "$tmp/out.txt")"
 RUNS_FREQ=$(runs success@2026-01-02T10:45:00Z) sched --dry-run
 check "scheduled: a 15-minute job 75 minutes late (delayed GitHub start) is not flagged (KV-124)" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
 RUNS_FREQ=$(runs inprogress@2026-01-02T11:58:00Z success@2026-01-02T10:45:00Z) sched --dry-run
 check "scheduled: a run just started counts as a run" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
 RUNS_FREQ=$(runs success@2026-01-02T10:20:00Z) sched --dry-run
-check "scheduled: a 15-minute job silent for 100 minutes: flagged" 1 "$(count "FAIL  scheduled-freq: Frequent job hasn't run" "$tmp/out.txt")"
+check "scheduled: a 15-minute job silent for 100 minutes: not flagged" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_FREQ=$(runs success@2026-01-01T21:00:00Z) sched --dry-run
+check "scheduled: a job silent for 15 hours (KV-141, KV-142, KV-143) is not flagged" 0 "$(count 'FAIL  scheduled-' "$tmp/out.txt")"
+RUNS_FREQ=$(runs success@2025-12-30T11:00:00Z) sched --dry-run
+check "scheduled: a 15-minute job silent for 3 days: still flagged" 1 "$(count "FAIL  scheduled-freq: Frequent job hasn't run" "$tmp/out.txt")"
 RUNS_DAILY='' sched --dry-run
 check "scheduled: runs that can't be read are skipped, not failed" 0 "$(count '^ok    scheduled-daily\|FAIL  scheduled-daily' "$tmp/out.txt")"
 RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z) sched
