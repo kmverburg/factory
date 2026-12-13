@@ -18,6 +18,7 @@ Each check is a result with an id; a failed one becomes one ticket.
 | `linear-<repo>` | the last agent PR merged more than 2 hours ago has a Linear ticket that links it and is Done |
 | `secret-<NAME>` | every secret the workflows use is set, has the right format (length, prefix) and passes one harmless API call: Linear `viewer`, Cloudflare token verify, GitHub app token creation |
 | `scheduled-<workflow>` | one per workflow in `.github/workflows/` that has a `schedule:` trigger (read from the files, not a fixed list), see [Scheduled workflows](#scheduled-workflows) |
+| `warnings-<repo>` | one per repo in `PROJECT_REPOS` (the factory included): warnings in the last 24 hours of its GitHub Actions runs, see [Workflow warnings](#workflow-warnings) |
 | `linear-queries` | every GraphQL **query** in `agents/lib/linear.sh` and `relay/src/index.ts` runs against the real Linear API, with sample values from the *Factory* project, and succeeds. This catches problems the tests (which fake Linear) can't, like [KOE-32](https://linear.app/koenv/issue/KV-32/bug-relay-doesnt-release-blocked-tickets-when-their-blocker-is-done)'s oversized query |
 
 Existing tickets are found by the `Health check: <id>` marker among all open tickets of the project, with or without the label; the label is added (and created if the team has none) when missing.
@@ -37,6 +38,17 @@ A scheduled factory job can fail without anyone noticing (the first Monday run o
 - Only the factory repo is covered; the app repos have no scheduled workflows yet.
 
 **The health check can't report its own failure:** if `health.yml` fails or stops, there is no run left to file the ticket, so it is left out of this check. It is covered by the weekly factory report (`agents/report/`), which adds the line "Scheduled runs failed this week: N" (all failed `schedule` runs in the factory repo in the last 7 days, health check included), and by the stuck check and GitHub's own failure emails. Tests: the "scheduled" cases in `agents/health/test.sh`.
+
+## Workflow warnings
+
+A deprecation notice ("Node.js 20 is deprecated … actions/create-github-app-token@v2", KV-138) only shows as a warning on a run that otherwise succeeds, so nobody sees it until the runner forces the change. `check_workflow_warnings` (`agents/health/checks.sh`) reads the runs of the last 24 hours of every repo in `PROJECT_REPOS` (up to 30 runs and 60 jobs per repo, every workflow, so the builder's and reviewer's jobs are included) and collects, per job:
+
+- the check-run annotations with level `warning` (`GET /repos/{repo}/check-runs/{job}/annotations`), and
+- the job log's `##[warning]` lines, `npm warn deprecated` lines and Node `DeprecationWarning` lines (`GET /repos/{repo}/actions/jobs/{job}/logs`). The builder's log is a job log like the others; other text in it is not scanned.
+
+Each repo gets the result `warnings-<repo>`, so one ticket "Factory health: warnings in the workflow runs of <repo>" lists every distinct warning with its workflow, job, how often it appeared and a run link. It is found again by its marker (no duplicate while one is open; the description is refreshed with the current warnings), and gets the usual "problem is gone" comment once a day passes without warnings. Repos whose runs can't be read are skipped with a note.
+
+Log text is untrusted: it is masked (emails, token-like strings), stripped of backticks and control characters, cut at 300 characters and shown only inside code spans. The check never fails a run on a warning and doesn't fix anything; it can't see warnings in the app repos' own code or dependencies beyond what their workflow logs print. Tests: the "warnings" cases in `agents/health/test.sh`.
 
 ## Stuck tickets and PRs (hourly)
 

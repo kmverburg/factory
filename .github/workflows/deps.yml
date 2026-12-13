@@ -33,7 +33,7 @@ jobs:
       # Read access to every repo the factory app is installed on, to clone them.
       - name: Factory app token
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}

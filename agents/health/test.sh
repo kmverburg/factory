@@ -29,6 +29,10 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
 case "$*" in
+  *"/actions/runs?per_page=30"*) printf '%s' "${WARN_RUNS-}" ;;
+  *"/actions/runs/"*"/jobs?"*) printf '{"jobs":[{"id":88,"name":"deploy-job"}]}' ;;
+  *"/check-runs/88/annotations?"*) printf '%s' "${WARN_ANN-[]}" ;;
+  *"/actions/jobs/88/logs"*) printf '%b' "${WARN_LOG-}" ;;
   "api --paginate installation/repositories"*) printf 'o/factory\no/backpack\n' ;;
   *"contents/.github/workflows/factory.yml"*) { echo "# header"; awk 'f || !/^#/ { f = 1; print }' "$TPL"; } | base64 -w0 ;;
   *"repos/o/backpack/contents/wrangler.toml"*) [ -z "$NO_TOML" ] || exit 1
@@ -174,6 +178,37 @@ unset SCHEDULE_DIR
 run --dry-run
 check "scheduled: the real workflow files give no result when their runs can't be read" 0 "$(count '^ok    scheduled-\|FAIL  scheduled-' "$tmp/out.txt")"
 export SCHEDULE_DIR="$tmp/empty-wf"; mkdir -p "$SCHEDULE_DIR"
+
+# Workflow warnings (KV-138): annotations and log lines of the last 24 hours, per repo.
+wr() { printf '{"workflow_runs":[{"id":5,"name":"%s","created_at":"%s","html_url":"https://gh/run/5"}]}' "$1" "$2"; }
+wa() { jq -nc --arg m "$1" '[{annotation_level:"warning",message:$m},{annotation_level:"failure",message:"exit code 1"},{annotation_level:"notice",message:"just a notice"}]'; }
+WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run --dry-run
+check "warnings: a run without warnings passes" 2 "$(count '^ok    warnings-' "$tmp/out.txt")"
+NODE20='Node.js 20 is deprecated. The following actions target Node.js 20: actions/create-github-app-token@v2. Mail me at a@b.nl token ghp_abcdefghijklmnop `rm -rf`'
+WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run --dry-run
+check "warnings: a warning annotation fails the check of each repo" 2 "$(count 'FAIL  warnings-' "$tmp/out.txt")"
+check "warnings: names workflow, job and text" 2 "$(count '\*Deploy\* (job .deploy-job., 1 time in the last 24 hours): .Node.js 20 is deprecated' "$tmp/out.txt")"
+check "warnings: has the run link" 2 "$(count 'Run: https://gh/run/5' "$tmp/out.txt")"
+check "warnings: failure and notice annotations are not reported" 0 "$(count 'exit code 1\|just a notice' "$tmp/out.txt")"
+check "warnings: emails and tokens are masked, backticks dropped" 0 "$(count 'a@b.nl\|ghp_abcdef' "$tmp/out.txt")"
+check "warnings: the title names the repo" 1 "$(count 'FAIL  warnings-backpack: warnings in the workflow runs of backpack' "$tmp/out.txt")"
+WARN_LOG='2026-01-02T08:00:01.0000000Z ##[warning]Node.js 20 is deprecated\n2026-01-02T08:00:02.0000000Z npm warn deprecated left-pad@1.0.0: gone\n2026-01-02T08:00:03.0000000Z (node:7) DeprecationWarning: Buffer()\n2026-01-02T08:00:04.0000000Z normal line mentioning deprecated code\n' \
+  WARN_ANN='[]' WARN_RUNS=$(wr Factory 2026-01-02T08:00:00Z) run --dry-run
+check "warnings: npm warn deprecated log lines are found" 2 "$(count 'npm warn deprecated left-pad' "$tmp/out.txt")"
+check "warnings: ##[warning] log lines are found" 2 "$(count 'Node.js 20 is deprecated`' "$tmp/out.txt")"
+check "warnings: DeprecationWarning is found" 2 "$(count 'DeprecationWarning: Buffer' "$tmp/out.txt")"
+check "warnings: an ordinary log line is not" 0 "$(count 'normal line' "$tmp/out.txt")"
+WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2025-12-30T08:00:00Z) run --dry-run
+check "warnings: runs older than 24 hours are ignored" 2 "$(count '^ok    warnings-' "$tmp/out.txt")"
+WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
+check "warnings: a warning becomes a ticket per repo" 2 "$(mutations issueCreate)"
+check "warnings: the ticket carries the marker" 1 "$(fcount 'Health check: `warnings-backpack`' | sed 's/^[0-9]*$/1/')"
+WOPEN='{"data":{"issues":{"nodes":[{"id":"u7","identifier":"KV-70","labels":{"nodes":[{"name":"factory:health"}]},"description":"x\n\nHealth check: `warnings-backpack`\nHealth status: failing (checked 2026-01-01)"}]}}}'
+OPEN_ISSUES=$WOPEN WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
+check "warnings: no duplicate ticket while one is open (only the other repo gets one)" 1 "$(mutations issueCreate)"
+check "warnings: the open ticket is updated" 1 "$(count 'issueUpdate' "$CURL_LOG")"
+WARN_RUNS='' run --dry-run
+check "warnings: unreadable runs are skipped, not failed" 0 "$(count '^ok    warnings-\|FAIL  warnings-' "$tmp/out.txt")"
 
 run
 check "healthy: no failures" "0 of 20 checks failed." "$(grep 'checks failed' "$tmp/out.txt" | sed 's/^.*\(0 of [0-9]* checks failed\.\)$/\1/')"

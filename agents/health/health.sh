@@ -42,6 +42,7 @@ run_checks() {
       check_access "$repo"
       check_access_settings "$repo"
       check_linear_links "$repo" "$project"
+      check_workflow_warnings "$repo"
     done < <(list_repos)
   else
     echo "No GitHub token: skipped the GitHub, Cloudflare and Linear link checks (the FACTORY_APP secrets check reports why)." >&2

@@ -463,3 +463,42 @@ check_scheduled_workflows() {
     check_scheduled_workflow "$f"
   done
 }
+
+# ---------- Workflow warnings ----------
+
+# stdin -> stdout. Log text is untrusted: masks emails and token-like strings, drops backticks and control characters, cuts at 300.
+mask_warning() {
+  tr -d '\r`' | tr -c '[:print:]\n' ' ' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g; s/(gh[pousr]_|github_pat_|sk-ant-|lin_api_|xox[a-z]-)[A-Za-z0-9_-]+/<token>/g; s/[A-Za-z0-9_+\/=-]{32,}/<token>/g' | cut -c1-300
+}
+
+# $1 = repo ("owner/name"). Reads the last 24 hours of Actions runs (every workflow, so the builder's job logs too): the
+# `warning` annotations of each job, and in its log the `##[warning]` lines, npm "deprecated" notices and Node
+# DeprecationWarnings. One result `warnings-<repo>`: a ticket naming repo, workflow, job and warning text, one per repo
+# (the marker finds an open ticket, so no duplicates). Only reports; never fails a run. Caps: 30 runs, 60 jobs per repo.
+check_workflow_warnings() {
+  local repo=$1 name=${1##*/} runs since found rid wf url jobs jid jname n=0 line
+  found="$TMP/warnings-$name.jsonl"
+  runs=$(gh api "repos/$repo/actions/runs?per_page=30" 2>/dev/null) || runs=""
+  if ! jq -e '.workflow_runs | type == "array"' <<<"$runs" >/dev/null 2>&1; then skip "warnings-$name" "could not read its runs"; return 0; fi
+  since=$(date -u -d "@$(( ${HEALTH_NOW:-$(date -u +%s)} - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
+  : > "$found"
+  while IFS=$'\t' read -r rid wf url; do
+    jobs=$(gh api "repos/$repo/actions/runs/$rid/jobs?per_page=100" 2>/dev/null) || continue
+    while IFS=$'\t' read -r jid jname; do
+      [ "$n" -lt 60 ] || break 2; n=$((n + 1))
+      {
+        gh api "repos/$repo/check-runs/$jid/annotations?per_page=100" 2>/dev/null \
+          | jq -r '.[]? | select(.annotation_level == "warning") | .message // empty' 2>/dev/null | head -n 20
+        gh api "repos/$repo/actions/jobs/$jid/logs" 2>/dev/null \
+          | sed -E 's/^[0-9T:.Z-]+ //' \
+          | grep -E '^##\[warning\]|^npm warn deprecated|DeprecationWarning' | sed -E 's/^##\[warning\]//' | head -n 20
+      } | while IFS= read -r line; do
+        [ -n "$line" ] && printf '%s\n' "$line" | mask_warning | jq -Rc --arg w "$wf" --arg j "$jname" --arg u "$url" '{workflow: $w, job: $j, url: $u, text: .}'
+      done >> "$found" || true
+    done < <(jq -r '.jobs[]? | [.id, .name] | @tsv' <<<"$jobs")
+  done < <(jq -r --arg s "$since" '.workflow_runs[] | select(.created_at >= $s) | [.id, (.name // "workflow" | gsub("[\t\n`]"; " ")), .html_url] | @tsv' <<<"$runs")
+  # One bullet per (workflow, warning): how many jobs had it, and a link to the latest run.
+  while IFS= read -r line; do problem "$line"; done < <(jq -rs 'group_by([.workflow, .text]) | .[] | "*\(.[0].workflow)* (job `\(.[0].job | gsub("`"; ""))`, \(length) time\(if length > 1 then "s" else "" end) in the last 24 hours): `\(.[0].text)`. Run: \(.[0].url)"' "$found")
+  finish "warnings-$name" "warnings in the workflow runs of $name" \
+    "Open the run, read the warning and fix its cause (for a deprecated action: bump it to a version that targets a supported Node version). The check only reports; for a repo that is not this one, change its workflow through the factory caller template or an app ticket."
+}
