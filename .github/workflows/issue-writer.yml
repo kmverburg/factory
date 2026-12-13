@@ -44,7 +44,7 @@ jobs:
       - name: Keep usage records
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: factory-usage-issue-writer
           path: ${{ runner.temp }}/factory-usage

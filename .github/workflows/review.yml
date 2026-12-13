@@ -76,7 +76,7 @@ jobs:
       - name: Factory app token
         id: app
         if: env.HAS_APP == 'true'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ secrets.FACTORY_APP_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
@@ -146,7 +146,7 @@ jobs:
       - name: Keep usage records
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: factory-usage-review
           path: ${{ runner.temp }}/factory-usage
