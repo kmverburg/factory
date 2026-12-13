@@ -34,7 +34,7 @@ try: print(json.dumps(json.loads(t[a:b+1])))
 except Exception: pass'); fi
 
 ask() { # $1 = questions JSON array
-  linear_comment "$IDENTIFIER" "$(printf '🤔 The issue writer needs a bit more before it can turn this note into a ticket:\n\n'; jq -r '.[] | "- \(.)"' <<<"$1"; printf '\nThe ticket stays in Triage. Edit the note, or create a new ticket with the answers.')"
+  linear_comment "$IDENTIFIER" "$(printf '🤔 The issue writer needs a bit more before it can turn this note into a ticket:\n\n'; jq -r '.[] | "- \(.)"' <<<"$1"; printf '\nThe ticket stays in Triage. Answer by editing the title or description (or add a comment), then move the ticket to another status and back to **Triage**; the issue writer then runs again on the updated note.')"
   echo "Asked questions on $IDENTIFIER"
 }
 

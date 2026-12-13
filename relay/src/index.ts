@@ -108,6 +108,12 @@ export default {
     ctx.waitUntil(
       handleIssue(payload.data.id, env).catch((err) => console.error("handleIssue failed", err)),
     );
+    if (payload.action === "update" && payload.data?.state?.type === "triage") {
+      // Moved (back) into Triage: Koen handing a rough note back to the issue writer after answering its questions.
+      ctx.waitUntil(
+        redispatchIssueWriter(payload.data, env).catch((err) => console.warn("Issue writer re-dispatch failed", String(err))),
+      );
+    }
     if (payload.action === "update") {
       ctx.waitUntil(
         releaseBlocked(payload.data.id, env).catch((err) => console.warn("Releasing blocked tickets failed", String(err))),
@@ -537,7 +543,7 @@ async function dispatchBuild(repo: string, payload: unknown, env: Env): Promise<
  * Hands a rough note to the factory repo's issue writer workflow (`factory-issue-writer`), which rewrites it into a
  * proper ticket or asks questions. The note is data for that agent, never instructions.
  */
-async function dispatchIssueWriter(data: any, env: Env): Promise<void> {
+async function dispatchIssueWriter(data: any, env: Env, skipRewritten = false): Promise<void> {
   if (!env.FACTORY_REPO) {
     console.log(`${data.id}: no FACTORY_REPO, leaving the rough note alone`);
     return;
@@ -551,6 +557,7 @@ async function dispatchIssueWriter(data: any, env: Env): Promise<void> {
   );
   const note = issue.issue;
   if (!note) return;
+  if (skipRewritten && (note.description ?? "").includes("Original note from Koen")) return;
   const repo = fullRepoName(env.FACTORY_REPO, env.GITHUB_OWNER);
   const response = await dispatchBuild(repo, {
     event_type: "factory-issue-writer",
@@ -568,6 +575,26 @@ async function dispatchIssueWriter(data: any, env: Env): Promise<void> {
     return;
   }
   console.log(`${note.identifier}: rough note sent to the issue writer in ${repo}`);
+}
+
+/**
+ * A ticket moved into Triage (status swap) that has Origin › Human and has not been rewritten yet is a rough note Koen
+ * hands back after answering the issue writer's questions: run the writer again on its current title and description.
+ * Edits and comments never get here; only a status change does, once per move.
+ */
+async function redispatchIssueWriter(data: any, env: Env): Promise<void> {
+  const existing: string[] = Array.isArray(data.labelIds) ? data.labelIds : [];
+  if (existing.length === 0) return;
+  const found = await linear<{ issueLabels: { nodes: { id: string; name: string }[] } }>(
+    `query OriginLabels {
+      issueLabels(first: 50, filter: { parent: { name: { eq: "Origin" } } }) { nodes { id name } }
+    }`,
+    {},
+    env,
+  );
+  const human = found.issueLabels.nodes.find((l) => sameName(l.name, "Human"));
+  if (!human || !existing.includes(human.id)) return;
+  await dispatchIssueWriter(data, env, true);
 }
 
 /** Gives a new issue Origin › Human unless it already has a label from the Origin group. Returns true when it had none. */
