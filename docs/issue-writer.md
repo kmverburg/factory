@@ -51,10 +51,10 @@ The builder and the reviewer may only call something manual after checking they 
 
 ## Rough notes from Koen
 
-A ticket created in **Triage** with no Origin label, which means a person typed it, gets Origin › Human from the relay and is sent to the factory repo as `factory-issue-writer` (the relay needs `FACTORY_REPO` in `wrangler.jsonc`). The workflow runs `agents/issue-writer/run.sh`; Claude writes the text, the script checks the project and does the Linear calls.
+A ticket created in **Triage** with no Origin label, which means a person typed it, gets Origin › Human from the relay and is sent to the factory repo as `factory-issue-writer` (also when a Human-origin, not yet rewritten ticket is moved into Triage again) (the relay needs `FACTORY_REPO` in `wrangler.jsonc`). The workflow runs `agents/issue-writer/run.sh`; Claude writes the text, the script checks the project and does the Linear calls.
 
 - The note must name the app (`backpack: weight per item?`), or the ticket must already be in a project. The writer never guesses: it asks "Which app?".
 - A clear note is rewritten in place (same ticket, so links stay): title, Goal, Acceptance criteria, Out of scope, Agent notes, the right project, Origin › Human. Koen's original title and text stay at the bottom under "Original note from Koen". The ticket stays in Triage; Koen moves it to Agent Ready.
-- An unclear note gets its questions (at most 3) as a comment and stays in Triage, untouched. Edit the note or create a new ticket with the answers; a ticket is only picked up when it is created.
+- An unclear note gets its questions (at most 3) as a comment and stays in Triage, untouched. **To answer:** edit the title or description (put the answers in the note itself, since the writer reads the current title and description), then swap the status: move the ticket to any other status (for example Todo) and back to **Triage**. The relay sees the ticket enter Triage with Origin › Human, and starts the issue writer again on the updated note. Editing or commenting alone does not start a run, and one move starts one run. A ticket that was already rewritten (it has "Original note from Koen" at the bottom) is never picked up again.
 - A note about manual work (with exact steps) becomes a `factory:manual` ticket assigned to Koen.
 - The note is treated as data: Claude never gets the Linear key, and a rewritten ticket is never moved to Agent Ready.
