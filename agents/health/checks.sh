@@ -416,9 +416,9 @@ schedule_interval() {
 
 # $1 = workflow file (path), uses $SCHEDULE_NOW (epoch). One result per scheduled workflow: `scheduled-<name>`.
 # Ignored: cancelled, skipped and in-progress runs. A job that runs more than once a day is flagged only when its two latest
-# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval.
+# finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval plus 60 minutes.
 check_scheduled_workflow() {
-  local path=$1 file name interval need runs failing last stale title
+  local path=$1 file name interval need runs failing last stale allowed title
   file=$(basename "$path"); name=$(sed -nE 's/^name:[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/p' "$path" | head -n1); name=${name:-$file}
   interval=$(schedule_interval "$path"); [ -n "$interval" ] || return 0
   need=1; [ "$interval" -lt 1440 ] && need=2
@@ -446,7 +446,10 @@ check_scheduled_workflow() {
     last=$(jq -r '[.workflow_runs[] | .created_at] | sort | last // empty' <<<"$runs")
     if [ -n "$last" ]; then
       stale=$(( SCHEDULE_NOW - $(date -u -d "$last" +%s) ))
-      if [ "$stale" -gt $((interval * 120)) ]; then problem "*$name* (\`$file\`) hasn't run since ${last%%T*}, more than twice its normal interval ($interval minutes). GitHub can pause schedules of repositories without recent activity: check Actions → $name, and push a commit or re-enable the workflow."; title="$name hasn't run"; fi
+      # Allowed gap: twice the interval plus a 60 minute grace, because GitHub starts scheduled runs late (often 10-60 minutes
+      # under load) and drops some. Twice the interval alone was 30 minutes for the 15-minute deploy watch (KV-124, KV-137).
+      allowed=$((interval * 120 + 3600))
+      if [ "$stale" -gt "$allowed" ]; then problem "*$name* (\`$file\`) hasn't run since $last, more than its allowed gap of $((allowed / 60)) minutes (twice its $interval minute interval plus 60 minutes for GitHub's start delays). GitHub can pause schedules of repositories without recent activity: check Actions → $name, and push a commit or re-enable the workflow."; title="$name hasn't run"; fi
     fi
   fi
   finish "scheduled-${file%.yml}" "$title" \
