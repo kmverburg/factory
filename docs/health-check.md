@@ -81,7 +81,7 @@ Both remember their retry in a hidden marker in the comment on the ticket (`<!--
 
 ## Setup
 
-Add `HEALTH_CHECK_SECRET` (a random string of 16+ characters) to Infisical, in `/cloudflare/factory-relay` (for the relay) and in the folder synced to this repo (for the workflow), with the same value. Until the relay has it, the `relay` check reports "refused `HEALTH_CHECK_SECRET`". The workflow also uses the secrets listed in the README's Secrets table: `CLAUDE_CODE_OAUTH_TOKEN`, `LINEAR_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_BUILDS_TOKEN` (needs *Workers Scripts: Read* and *Workers Builds Configuration: Read* for the connection check), `CLOUDFLARE_OBSERVABILITY_TOKEN`, `FACTORY_APP_ID` and `FACTORY_APP_PRIVATE_KEY`, all as secrets of **this** repo.
+Add `HEALTH_CHECK_SECRET` (a random string of 16+ characters) to Infisical, in `/cloudflare/factory-relay` (for the relay) and in the folder synced to this repo (for the workflow), with the same value. Until the relay has it, the `relay` check reports "refused `HEALTH_CHECK_SECRET`". The workflow also uses the secrets listed in the README's Secrets table: `CLAUDE_CODE_OAUTH_TOKEN`, `LINEAR_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_BUILDS_TOKEN` (needs *Workers Scripts: Read* and *Workers Builds Configuration: Read* for the connection check), `CLOUDFLARE_OBSERVABILITY_TOKEN`, `FACTORY_APP_CLIENT_ID` and `FACTORY_APP_PRIVATE_KEY`, all as secrets of **this** repo.
 
 ## Limits
 

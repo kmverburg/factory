@@ -66,7 +66,7 @@ days. Start **Usage backfill** (Actions → Usage backfill → Run workflow) onc
 | `days` | How far back to read artifacts (default 90, GitHub's maximum) |
 | `dry_run` | Only print how many records it would send and in how many requests; needs no Foreman settings |
 
-It reads the artifacts with the factory app's token (`FACTORY_APP_ID`, `FACTORY_APP_PRIVATE_KEY`) and sends them with
+It reads the artifacts with the factory app's token (`FACTORY_APP_CLIENT_ID`, `FACTORY_APP_PRIVATE_KEY`) and sends them with
 `FOREMAN_URL` and `FOREMAN_INGEST_SECRET`, using `agents/usage/backfill.sh` (also usable by hand:
 `DRY_RUN=true GH_TOKEN=… bash agents/usage/backfill.sh [owner/repo …]`).
 

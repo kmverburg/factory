@@ -31,4 +31,4 @@ GitHub's secret scanning and push protection are free for public repos. The scan
 
 ## Setup
 
-The factory GitHub App needs, besides what it has: *Actions: Read* (for the logs) and, to switch scanning on, *Administration: Read and write*, on every repo. The workflow uses the repo secrets listed in the README's *Secrets* table (`LINEAR_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the Cloudflare tokens, `HEALTH_CHECK_SECRET`, `FACTORY_APP_ID`, `FACTORY_APP_PRIVATE_KEY`); a missing one only means its value isn't compared (its format still is).
+The factory GitHub App needs, besides what it has: *Actions: Read* (for the logs) and, to switch scanning on, *Administration: Read and write*, on every repo. The workflow uses the repo secrets listed in the README's *Secrets* table (`LINEAR_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the Cloudflare tokens, `HEALTH_CHECK_SECRET`, `FACTORY_APP_CLIENT_ID`, `FACTORY_APP_PRIVATE_KEY`); a missing one only means its value isn't compared (its format still is).

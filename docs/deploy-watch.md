@@ -49,4 +49,4 @@ Example: `{"project": "Feast", "repo": "feast", "worker": "feast", "watch": {"mi
 - Workers Logs returns at most 2000 events per query. When a query hits that limit it only covers the newest events, so the comparison starts where both queries have data (a warning says so); if the data doesn't reach back to the deploy, the ticket gets "too many log lines to compare".
 - Merges without a ticket id in the commit title aren't watched. The factory's own relay isn't watched here (see the health check).
 - It needs the log lines `event: "request"` with `status` and `ms`; without them an app reads as "not enough traffic".
-- Secrets: `CLOUDFLARE_OBSERVABILITY_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `LINEAR_API_KEY`, and the factory app (`FACTORY_APP_ID`, `FACTORY_APP_PRIVATE_KEY`), which needs write access to the app repos' contents and pull requests (it already has it).
+- Secrets: `CLOUDFLARE_OBSERVABILITY_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `LINEAR_API_KEY`, and the factory app (`FACTORY_APP_CLIENT_ID`, `FACTORY_APP_PRIVATE_KEY`), which needs write access to the app repos' contents and pull requests (it already has it).
