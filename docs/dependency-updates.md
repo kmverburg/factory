@@ -38,4 +38,4 @@ Minor and major bumps keep the old flow (Needs Human, Koen approves). A missing,
 
 ## Setup
 
-Repo secrets `LINEAR_API_KEY`, `FACTORY_APP_ID` and `FACTORY_APP_PRIVATE_KEY` (already used by other workflows); the app must be able to read each repo. The Linear project of this repo is named by `FACTORY_PROJECT` (default `Factory`). Not covered: GitHub Actions versions.
+Repo secrets `LINEAR_API_KEY`, `FACTORY_APP_CLIENT_ID` and `FACTORY_APP_PRIVATE_KEY` (already used by other workflows); the app must be able to read each repo. The Linear project of this repo is named by `FACTORY_PROJECT` (default `Factory`). Not covered: GitHub Actions versions.

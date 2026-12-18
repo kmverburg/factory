@@ -94,6 +94,7 @@ All secrets live in one Infisical project, `factory`, environment `prod`. There 
 | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account for deploys and API calls | `/shared` → all three repos |
 | `CLOUDFLARE_API_TOKEN` | Deploy token for the apps (one token shared by all apps for now) | `/shared` → all three repos |
 | `FACTORY_APP_ID` | ID of the factory's GitHub App, so agents act under their own identity ([KOE-13](https://linear.app/koenv/issue/KOE-13/give-the-factory-its-own-github-app-identity)) | `/shared` → all three repos |
+| `FACTORY_APP_CLIENT_ID` | Client ID of the factory GitHub App (starts with `Iv`), used as `client-id` by `actions/create-github-app-token` in the workflows (the `app-id` input is deprecated) | this repo (and the app repos that call the factory workflows) |
 | `FACTORY_APP_PRIVATE_KEY` | Private key of that GitHub App | `/shared` → all three repos |
 | `CLOUDFLARE_BUILDS_TOKEN` | Read-only token that lets the reviewer read Cloudflare build results ([KOE-15](https://linear.app/koenv/issue/KOE-15/treat-failing-ci-checks-on-agent-prs-as-something-to-fix)) | `/github/factory` → app repos |
 | `CLOUDFLARE_OBSERVABILITY_TOKEN` | Read-only token that lets the log scout read Workers Logs ([KOE-17](https://linear.app/koenv/issue/KOE-17/log-scout-turn-app-errors-into-linear-tickets)) | `/github/factory` → factory repo |

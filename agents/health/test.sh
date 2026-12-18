@@ -97,7 +97,7 @@ export FACTORY_REPO=o/factory WRANGLER_CONFIG="$tmp/wrangler.jsonc" APPS_FILE="$
 export LINEAR_API_KEY=lin_api_SECRETSECRETSECRETSECRET1234 CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-SECRETSECRETSECRETSECRETSECRETSECRET
 export CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef CLOUDFLARE_API_TOKEN=cfsecretcfsecretcfsecretcfsecret1 CLOUDFLARE_BUILDS_TOKEN=cfsecretcfsecretcfsecretcfsecret2 CLOUDFLARE_OBSERVABILITY_TOKEN=cfsecretcfsecretcfsecretcfsecret3
 export FOREMAN_URL=https://foreman.test FOREMAN_INGEST_SECRET=foremansecretforemansecret
-export HEALTH_CHECK_SECRET=healthsecrethealthsecret FACTORY_APP_ID=123 FACTORY_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----" APP_TOKEN_OUTCOME=success
+export HEALTH_CHECK_SECRET=healthsecrethealthsecret FACTORY_APP_CLIENT_ID=Iv23abc FACTORY_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----" APP_TOKEN_OUTCOME=success
 run() { : > "$GH_LOG"; : > "$CURL_LOG"; bash "$here/health.sh" "$@" > "$tmp/out.txt" 2>&1 || echo "exit $?" >> "$tmp/out.txt"; }
 
 fcount() { tr '\n' ' ' < "$CURL_LOG" | grep -oP -- "$1" | wc -l | tr -d ' '; }

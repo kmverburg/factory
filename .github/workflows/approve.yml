@@ -16,7 +16,7 @@ on:
     secrets:
       LINEAR_API_KEY:
         required: false
-      FACTORY_APP_ID:
+      FACTORY_APP_CLIENT_ID:
         required: false
       FACTORY_APP_PRIVATE_KEY:
         required: false
@@ -30,7 +30,7 @@ jobs:
       pull-requests: write
     env:
       FACTORY_REPO: ${{ github.repository_owner }}/factory
-      HAS_APP: ${{ secrets.FACTORY_APP_ID != '' }}
+      HAS_APP: ${{ secrets.FACTORY_APP_CLIENT_ID != '' }}
     steps:
       - name: Fetch factory scripts
         run: |
@@ -43,7 +43,7 @@ jobs:
         if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
+          client-id: ${{ secrets.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}

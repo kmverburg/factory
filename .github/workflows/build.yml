@@ -17,7 +17,7 @@ on:
         required: true
       LINEAR_API_KEY:
         required: true
-      FACTORY_APP_ID:
+      FACTORY_APP_CLIENT_ID:
         required: false
       FACTORY_APP_PRIVATE_KEY:
         required: false
@@ -58,7 +58,7 @@ jobs:
       FIX_CONFLICT: ${{ github.event.client_payload.conflict }}
       # The event's payload as sent, so a retry after Claude's usage limit starts the same run (docs/usage-limits.md)
       FACTORY_PAYLOAD: ${{ toJSON(github.event.client_payload) }}
-      HAS_APP: ${{ secrets.FACTORY_APP_ID != '' }}
+      HAS_APP: ${{ secrets.FACTORY_APP_CLIENT_ID != '' }}
 
     steps:
       - name: Fetch factory scripts
@@ -85,7 +85,7 @@ jobs:
         if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
+          client-id: ${{ secrets.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
@@ -113,7 +113,7 @@ jobs:
         if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ secrets.FACTORY_APP_ID }}
+          client-id: ${{ secrets.FACTORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.FACTORY_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}

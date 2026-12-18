@@ -90,10 +90,10 @@ check_secrets() {
   check_secret CLOUDFLARE_OBSERVABILITY_TOKEN "$CLOUDFLARE_OBSERVABILITY_TOKEN" - cloudflare
   check_secret HEALTH_CHECK_SECRET "$HEALTH_CHECK_SECRET" '^.{16,}$' none
   # The GitHub App: the workflow tries to create a token with the id and key (create-github-app-token) and passes the outcome.
-  secret_format FACTORY_APP_ID "$FACTORY_APP_ID" '^[0-9]+$' || true
+  secret_format FACTORY_APP_CLIENT_ID "$FACTORY_APP_CLIENT_ID" '^[A-Za-z0-9._-]+$' || true
   secret_format FACTORY_APP_PRIVATE_KEY "$FACTORY_APP_PRIVATE_KEY" 'BEGIN [A-Z ]*PRIVATE KEY' || true
-  [ "${APP_TOKEN_OUTCOME:-}" = success ] || problem "The workflow could not create a GitHub App token from \`FACTORY_APP_ID\` and \`FACTORY_APP_PRIVATE_KEY\` (step outcome: ${APP_TOKEN_OUTCOME:-unknown}); see the \`Factory app token\` step of the run."
-  finish secret-factory-app "secret FACTORY_APP_ID / FACTORY_APP_PRIVATE_KEY is missing or invalid" \
+  [ "${APP_TOKEN_OUTCOME:-}" = success ] || problem "The workflow could not create a GitHub App token from \`FACTORY_APP_CLIENT_ID\` and \`FACTORY_APP_PRIVATE_KEY\` (step outcome: ${APP_TOKEN_OUTCOME:-unknown}); see the \`Factory app token\` step of the run."
+  finish secret-factory-app "secret FACTORY_APP_CLIENT_ID / FACTORY_APP_PRIVATE_KEY is missing or invalid" \
     "Check the GitHub App's id and private key in Infisical (\`/shared\`); generate a new private key in the app's settings if needed."
 }
 
