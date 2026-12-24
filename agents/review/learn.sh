@@ -14,9 +14,13 @@ here="$FACTORY_DIR/agents/review"
 streak=${RULE_STREAK:-3}
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-# 100 PRs with all their comments are far over the 128 KB argument limit: they go to jq through a file, never as an --arg value.
-gh pr list --repo "$GITHUB_REPOSITORY" --state closed --label needs-human --limit 100 \
-  --json number,url,title,state,mergedAt,mergedBy,comments,commits > "$tmp/prs.json" 2>/dev/null || { echo "::warning::Could not list past escalations" >&2; exit 0; }
+# The PRs with all their comments are far over the 128 KB argument limit: they go to jq through a file, never as an --arg value.
+# 25 PRs: GitHub's GraphQL API refuses comments + commits for 50 or more ("exceeds the maximum limit of 500,000" nodes);
+# the streak only needs the latest few.
+if ! gh pr list --repo "$GITHUB_REPOSITORY" --state closed --label needs-human --limit 25 \
+  --json number,url,title,state,mergedAt,mergedBy,comments,commits > "$tmp/prs.json" 2> "$tmp/err"; then
+  echo "::warning::Could not list past escalations: $(head -c 300 "$tmp/err" | tr '\n' ' ')" >&2; exit 0
+fi
 found=$(jq -c --slurpfile prs "$tmp/prs.json" --argjson s "$streak" --slurpfile c "$here/categories.json" -n \
   '{prs: $prs[0], cats: $c[0], streak: $s}' | jq -c -f "$here/learn.jq") || { echo "::warning::Could not evaluate past escalations" >&2; exit 0; }
 [ -n "$found" ] || exit 0
