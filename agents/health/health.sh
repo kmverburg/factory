@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Daily factory health check (docs/health-check.md): runs the checks in checks.sh, then makes one Linear ticket
 # per failed check in the Factory project ("Factory health: …", Todo, Origin › Agent, label factory:health).
-# A failure that already has an open ticket updates that ticket; a ticket whose problem is gone gets a comment once.
+# A failure that already has an open ticket (in any project of the team) updates that ticket; one closed in the last 14 days is reopened.
+# A check that passed on real evidence closes its ticket (Done, one comment) unless the ticket has an open PR; a check that had
+# nothing to look at ("unknown") changes nothing.
 # Usage: health.sh [--dry-run]   (or DRY_RUN=1): prints the results and touches nothing in Linear.
 # Env: GH_TOKEN (factory app token), FACTORY_REPO ("owner/repo"), LINEAR_API_KEY, RELAY_URL, HEALTH_CHECK_SECRET,
 #      FOREMAN_URL, FOREMAN_INGEST_SECRET, the secrets listed in checks.sh (CLAUDE_CODE_OAUTH_TOKEN, CLOUDFLARE_*, FACTORY_APP_*), APP_TOKEN_OUTCOME.
@@ -53,7 +55,7 @@ run_checks() {
 
 # ---------- Report ----------
 print_results() {
-  jq -r 'if .ok then "ok    \(.id)" else "FAIL  \(.id): \(.title)\n\(.message)" end' "$RESULTS"
+  jq -r 'if .unknown then "unknown \(.id)" elif .ok then "ok    \(.id)" else "FAIL  \(.id): \(.title)\n\(.message)" end' "$RESULTS"
 }
 
 # $1 = result JSON. Prints the issue writer's spec for the ticket. The footer holds the marker the check finds the ticket by.
@@ -75,33 +77,70 @@ ensure_health_label() {
   fi
 }
 
+# $1 = ticket JSON. Succeeds when one of its linked pull requests is open, or when that can't be read (then it is safer not to close it).
+has_open_pr() {
+  local url state
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    state=$(gh pr view "$url" --json state --jq .state 2>/dev/null) || return 0
+    [ "$state" != OPEN ] || return 0
+  done < <(jq -r '.attachments[]? | select(test("^https://github\\.com/[^/]+/[^/]+/pull/[0-9]+"))' <<<"$1")
+  return 1
+}
+
+# $1 = issue uuid, $2 = state id. Warns instead of failing.
+set_state_id() {
+  linear_gql 'mutation($id: String!, $s: String!) { issueUpdate(id: $id, input: { stateId: $s }) { success } }' \
+    "$(jq -n --arg id "$1" --arg s "$2" '{id: $id, s: $s}')" >/dev/null || { echo "::warning::Could not change the state of $1"; return 1; }
+}
+
 report() {
-  local ctx project_id team_id open res id existing uuid ident spec body lid label_id count=0
+  local ctx project_id team_id tickets res id existing closed uuid ident spec body lid label_id todo_id done_id cutoff count=0
   ctx=$(linear_project_context "$HEALTH_PROJECT" 2>/dev/null) || ctx=""
   project_id=$(jq -r '.id // empty' <<<"$ctx" 2>/dev/null); team_id=$(jq -r '.team.id // empty' <<<"$ctx" 2>/dev/null)
   if [ -z "$project_id" ] || [ -z "$team_id" ]; then
     echo "::error::Linear project '$HEALTH_PROJECT' not found or Linear unreachable; the results could not be reported."
     print_results; return 1
   fi
-  open=$(linear_open_issues_in_project "$team_id" "$project_id") || { echo "::error::Could not read the open health tickets"; return 1; }
+  # Tickets are looked up in the whole team: the builder may have moved one to an app's project.
+  tickets=$(linear_health_issues "$team_id") || { echo "::error::Could not read the health tickets"; return 1; }
+  todo_id=$(jq -r '[.team.states.nodes[] | select(.type == "unstarted")] | (map(select(.name | ascii_downcase == "todo")) + .)[0].id // empty' <<<"$ctx")
+  done_id=$(jq -r '[.team.states.nodes[] | select(.type == "completed")] | (map(select(.name | ascii_downcase == "done")) + .)[0].id // empty' <<<"$ctx")
+  cutoff=$(date -u -d "$TODAY -14 days" +%Y-%m-%d)
 
   while IFS= read -r res; do
     id=$(jq -r .id <<<"$res")
-    existing=$(jq -c --arg m "Health check: \`$id\`" '[.[] | select(.description | contains($m))][0] // empty' <<<"$open")
+    # An open ticket with the marker, else the latest one closed in the last 14 days.
+    existing=$(jq -c --arg m "Health check: \`$id\`" '[.[] | select(.description | contains($m)) | select((.state.type // "") | IN("completed", "canceled") | not)][0] // empty' <<<"$tickets")
+    closed=""
+    if [ -z "$existing" ]; then
+      closed=$(jq -c --arg m "Health check: \`$id\`" --arg c "$cutoff" '[.[] | select(.description | contains($m)) | select(.state.type == "completed" and (.completedAt // "") >= $c)] | sort_by(.completedAt) | last // empty' <<<"$tickets")
+      existing=$closed
+    fi
     uuid=$(jq -r '.id // empty' <<<"$existing"); ident=$(jq -r '.identifier // empty' <<<"$existing")
     if [ "$(jq -r .ok <<<"$res")" = true ]; then
-      # Gone: comment once, then leave the ticket for a human to close.
-      [ -n "$uuid" ] || continue
-      if jq -e '.description | contains("Health status: failing")' <<<"$existing" >/dev/null; then
-        linear_comment_on_id "$uuid" "✅ The daily health check passed on $TODAY: this problem is gone. Close the ticket if you agree; it is not reopened unless the check fails again."
-        linear_set_description "$uuid" "$(jq -r '.description | sub("Health status: failing[^\n]*"; "Health status: resolved (checked '"$TODAY"')")' <<<"$existing")"
-        echo "$ident: problem '$id' is gone, commented"
-      fi
+      # Nothing to look at: no evidence either way, change nothing.
+      [ "$(jq -r '.unknown // false' <<<"$res")" != true ] || continue
+      # Passed on real evidence: close an open ticket (never one with an open PR: the fix is still on its way).
+      [ -n "$uuid" ] && [ -z "$closed" ] || continue
+      if has_open_pr "$existing"; then echo "$ident: problem '$id' is gone, but it has an open PR; left open"; continue; fi
+      if [ -z "$done_id" ]; then echo "::warning::No Done state found; could not close $ident"; continue; fi
+      linear_comment_on_id "$uuid" "✅ The daily health check passed on $TODAY: this problem is gone, so I closed the ticket. If it fails again within 14 days, this ticket is reopened."
+      linear_set_description "$uuid" "$(jq -r '.description | sub("Health status: failing[^\n]*"; "Health status: resolved (checked '"$TODAY"')")' <<<"$existing")"
+      set_state_id "$uuid" "$done_id" && echo "$ident: problem '$id' is gone, closed"
       continue
     fi
     spec=$(ticket_spec "$res"); body=$(issue_format "$spec")
     if [ -n "$uuid" ]; then
       linear_set_description "$uuid" "$body"
+      if [ -n "$closed" ]; then
+        if [ -n "$todo_id" ] && set_state_id "$uuid" "$todo_id"; then
+          linear_comment_on_id "$uuid" "🔁 The daily health check fails again on $TODAY (closed less than 14 days ago): reopened instead of a new ticket."
+          echo "$ident: failing again '$id', reopened"
+        fi
+      else
+        echo "$ident: still failing '$id', updated"
+      fi
       # Found by its marker, with or without the label: add the label when it is missing.
       if ! jq -e --arg l "$LABEL" '.labels | index($l)' <<<"$existing" >/dev/null; then
         ensure_health_label; lid=$label_id
@@ -110,7 +149,6 @@ report() {
             "$(jq -n --arg id "$uuid" --arg l "$lid" '{id: $id, l: $l}')" >/dev/null || echo "::warning::Could not add label $LABEL to $ident"
         else echo "::warning::Could not find or create label $LABEL"; fi
       fi
-      echo "$ident: still failing '$id', updated"
       continue
     fi
     local created
