@@ -5,5 +5,5 @@ $groups[0] as $groups | $open[0] as $open
 | {
   existing: [ $groups[] as $g | ($open | map(select((.description // "") | contains($g.signature))) | .[0]) as $i
               | select($i != null) | {group: $g, issue: $i} ],
-  new: [ $groups[] as $g | select(($open | map(select((.description // "") | contains($g.signature))) | length) == 0) ]
+  new: [ $groups[] as $g | select(($open | map(select((.description // "") | contains($g.signature))) | length) == 0) | $g ]
 }
