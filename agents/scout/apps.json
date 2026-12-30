@@ -68,5 +68,11 @@
     "repo": "foreman",
     "worker": "foreman",
     "cloudflare": {"required_check": "check"}
+  },
+  {
+    "project": "Reader",
+    "repo": "reader",
+    "worker": "reader",
+    "cloudflare": {"required_check": "check"}
   }
 ]
