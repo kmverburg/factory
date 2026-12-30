@@ -21,7 +21,7 @@ Each check is a result with an id; a failed one becomes one ticket.
 | `warnings-<repo>` | one per repo in `PROJECT_REPOS` (the factory included): warnings in the last 24 hours of its GitHub Actions runs, see [Workflow warnings](#workflow-warnings) |
 | `linear-queries` | every GraphQL **query** in `agents/lib/linear.sh` and `relay/src/index.ts` runs against the real Linear API, with sample values from the *Factory* project, and succeeds. This catches problems the tests (which fake Linear) can't, like [KOE-32](https://linear.app/koenv/issue/KV-32/bug-relay-doesnt-release-blocked-tickets-when-their-blocker-is-done)'s oversized query |
 
-Existing tickets are found by the `Health check: <id>` marker among all open tickets of the project, with or without the label; the label is added (and created if the team has none) when missing.
+Existing tickets are found by the `Health check: <id>` marker among all open tickets of the **team** (whatever project they are in: the builder may have moved one to an app's project), with or without the label; the label is added (and created if the team has none) when missing.
 
 Repos come from the relay's `PROJECT_REPOS`; a repo's Worker name comes from `agents/scout/apps.json` (the factory's own from `relay/wrangler.jsonc`). A new query is found by itself, but a new *variable name* needs a sample value in `check_linear_queries` (`agents/health/checks.sh`); until then the check fails and says so. Mutations are never run. The test fails if another file starts calling the Linear API.
 
@@ -46,7 +46,7 @@ A deprecation notice ("Node.js 20 is deprecated … actions/create-github-app-to
 - the check-run annotations with level `warning` (`GET /repos/{repo}/check-runs/{job}/annotations`), and
 - the job log's `##[warning]` lines, `npm warn deprecated` lines and Node `DeprecationWarning` lines (`GET /repos/{repo}/actions/jobs/{job}/logs`). The builder's log is a job log like the others; other text in it is not scanned.
 
-Each repo gets the result `warnings-<repo>`, so one ticket "Factory health: warnings in the workflow runs of <repo>" lists every distinct warning with its workflow, job, how often it appeared and a run link. It is found again by its marker (no duplicate while one is open; the description is refreshed with the current warnings), and gets the usual "problem is gone" comment once a day passes without warnings. Repos whose runs can't be read are skipped with a note.
+Only runs created after the latest commit on the repo's `main` count: a warning from before a fix was merged says nothing about the code now. When no run is left to look at, the result is *unknown* (see [Tickets](#tickets)). Each repo gets the result `warnings-<repo>`, so one ticket "Factory health: warnings in the workflow runs of <repo>" lists every distinct warning with its workflow, job, how often it appeared and a run link. It is found again by its marker (no duplicate while one is open; the description is refreshed with the current warnings), and gets the usual "problem is gone" comment once a day passes without warnings. Repos whose runs can't be read are skipped with a note.
 
 Log text is untrusted: it is masked (emails, token-like strings), stripped of backticks and control characters, cut at 300 characters and shown only inside code spans. The check never fails a run on a warning and doesn't fix anything; it can't see warnings in the app repos' own code or dependencies beyond what their workflow logs print. Tests: the "warnings" cases in `agents/health/test.sh`.
 
@@ -70,8 +70,10 @@ Both remember their retry in a hidden marker in the comment on the ticket (`<!--
 ## Tickets
 
 - Title `Factory health: <what is wrong>`, in the **Factory** project, **Todo**, labels **Origin › Agent** and `factory:health`. Never Agent Ready. The text says what is wrong and how to fix it.
-- A failure that has an open ticket (matched by the `Health check: \`<id>\`` line in its description) updates that ticket's description instead of creating a new one.
-- When the check passes again, the ticket gets one comment ("this problem is gone") and its description says `Health status: resolved`. It stays open for a human to close. If it fails again before it is closed, the description goes back to `failing`.
+- A failure that has an open ticket (matched by the `Health check: \`<id>\`` line in its description, in any project of the team) updates that ticket's description instead of creating a new one.
+- **A check that passes on real evidence closes its ticket:** one short comment ("this problem is gone"), `Health status: resolved` in the description and the state **Done**. A ticket with an open pull request (a linked PR, or one whose state can't be read) is never closed by the check; the fix is still on its way.
+- **Unknown:** a check that had nothing to look at (the warnings check without runs since the latest merge) is neither a pass nor a failure: it prints `unknown <id>` and changes nothing.
+- **Failing again:** if a check fails within 14 days of its ticket being closed (Done), that ticket is reopened (Todo, with a comment) and its description refreshed, instead of a new ticket. After 14 days a new ticket is made.
 - If Linear can't be reached the results are printed and the run fails.
 
 ## The relay's health route

@@ -104,6 +104,14 @@ linear_open_issues_in_project() {
     "$(jq -n --arg t "$1" --arg p "$2" '{t: $t, p: $p}')" \
     | jq -c '.data.issues.nodes | map(.labels = [.labels.nodes[]?.name])'
 }
+# $1 = team id. Prints the health-check tickets (description holds "Health check:") of the whole team, whatever their project:
+# every open one, and those closed (Done) in the last 14 days, as a JSON array
+# [{id, identifier, description, completedAt, state: {name, type}, project: {name}, labels: [name], attachments: [url]}].
+linear_health_issues() {
+  linear_gql 'query($t: ID!) { issues(first: 250, filter: { team: { id: { eq: $t } }, description: { contains: "Health check:" }, or: [{ state: { type: { nin: ["completed", "canceled"] } } }, { completedAt: { gt: "-P14D" } }] }) { nodes { id identifier description completedAt state { name type } project { name } labels(first: 50) { nodes { name } } attachments(first: 20) { nodes { url } } } } }' \
+    "$(jq -n --arg t "$1" '{t: $t}')" \
+    | jq -c '.data.issues.nodes | map(.labels = [.labels.nodes[]?.name] | .attachments = [.attachments.nodes[]?.url])'
+}
 # $1 = team id, $2 = label name, $3 = the team's labels as JSON [{id, name}]. Prints the label id, creating the label if needed.
 linear_ensure_label() {
   local id

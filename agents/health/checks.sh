@@ -15,6 +15,11 @@ finish() { # $1 = id, $2 = title, $3 = how to fix
   fi
   PROBLEMS=()
 }
+# A check that had nothing to look at: not a failure and not a pass, so an open ticket is left alone.
+unknown() { # $1 = id, $2 = title, $3 = why
+  echo "nothing to look at for $1: $3" >&2; PROBLEMS=()
+  jq -nc --arg id "$1" --arg t "$2" '{id: $id, title: $t, ok: true, unknown: true}' >> "$RESULTS"
+}
 skip() { echo "skipped $1: $2" >&2; PROBLEMS=(); }
 
 # $1 = token, $2 = URL. Prints "HTTP-status<TAB>body-file"; the token goes to curl through stdin only.
@@ -483,12 +488,16 @@ mask_warning() {
 # DeprecationWarnings. One result `warnings-<repo>`: a ticket naming repo, workflow, job and warning text, one per repo
 # (the marker finds an open ticket, so no duplicates). Only reports; never fails a run. Caps: 30 runs, 60 jobs per repo.
 check_workflow_warnings() {
-  local repo=$1 name=${1##*/} runs since found rid wf url jobs jid jname n=0 line
+  local repo=$1 name=${1##*/} runs since merged n_runs found rid wf url jobs jid jname n=0 line
   found="$TMP/warnings-$name.jsonl"
   runs=$(gh api "repos/$repo/actions/runs?per_page=30" 2>/dev/null) || runs=""
   if ! jq -e '.workflow_runs | type == "array"' <<<"$runs" >/dev/null 2>&1; then skip "warnings-$name" "could not read its runs"; return 0; fi
   since=$(date -u -d "@$(( ${HEALTH_NOW:-$(date -u +%s)} - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
+  # Runs from before the latest merge to main say nothing about the code as it is now (a fix may have landed since).
+  merged=$(gh api "repos/$repo/commits/main" --jq '.commit.committer.date' 2>/dev/null) || merged=""
+  case "$merged" in [0-9][0-9][0-9][0-9]-*Z) if [[ "$merged" > "$since" ]]; then since=$merged; fi ;; esac
   : > "$found"
+  n_runs=$(jq -r --arg s "$since" '[.workflow_runs[] | select(.created_at >= $s)] | length' <<<"$runs")
   while IFS=$'\t' read -r rid wf url; do
     jobs=$(gh api "repos/$repo/actions/runs/$rid/jobs?per_page=100" 2>/dev/null) || continue
     while IFS=$'\t' read -r jid jname; do
@@ -504,6 +513,7 @@ check_workflow_warnings() {
       done >> "$found" || true
     done < <(jq -r '.jobs[]? | [.id, .name] | @tsv' <<<"$jobs")
   done < <(jq -r --arg s "$since" '.workflow_runs[] | select(.created_at >= $s) | [.id, (.name // "workflow" | gsub("[\t\n`]"; " ")), .html_url] | @tsv' <<<"$runs")
+  if [ "$n_runs" -eq 0 ]; then unknown "warnings-$name" "warnings in the workflow runs of $name" "no runs since $since"; return 0; fi
   # One bullet per (workflow, warning): how many jobs had it, and a link to the latest run.
   while IFS= read -r line; do problem "$line"; done < <(jq -rs 'group_by([.workflow, .text]) | .[] | "*\(.[0].workflow)* (job `\(.[0].job | gsub("`"; ""))`, \(length) time\(if length > 1 then "s" else "" end) in the last 24 hours): `\(.[0].text)`. Run: \(.[0].url)"' "$found")
   finish "warnings-$name" "warnings in the workflow runs of $name" \
