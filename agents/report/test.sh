@@ -107,4 +107,60 @@ check "paging: 4 pages of 100 tickets are merged" 1 "$(grep -c '^400 ticket(s) u
 check "paging: all 4 pages were asked for" 4 "$(cat "$tmp/page")"
 check "paging: the update is posted" 1 "$(grep -c 'Posted the weekly factory report' <<<"$out" || true)"
 
+# ---- Notices (KV-174): the workflow warnings of the last 7 days of every repo, grouped by cause; a deprecation that was in two
+# reports in a row gets one ticket per repo.
+cat > "$tmp/wrangler.jsonc" <<'J'
+{
+  "name": "factory",
+  "vars": {
+    "PROJECT_REPOS": { "Factory": "factory", "Backpack": "backpack" } } }
+J
+echo '[]' > "$tmp/apps.json"
+cat > "$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *"/commits/main --jq"*) echo 2026-11-01T00:00:00Z ;;
+  *"/actions/runs?per_page=30"*) printf '{"workflow_runs":[{"id":5,"name":"Deploy","created_at":"2026-11-20T08:00:00Z","html_url":"https://gh/run/5"}]}' ;;
+  *"/actions/runs/5/jobs"*) printf '{"jobs":[{"id":88,"name":"deploy-job"}]}' ;;
+  *"/check-runs/88/annotations"*) printf '[{"annotation_level":"warning","message":"Node.js 20 is deprecated (v%s)"},{"annotation_level":"warning","message":"apps/web has no package-lock.json; skipped"}]' "$RANDOM" ;;
+  *"/actions/jobs/88/logs"*) ;;
+  *"actions/runs?event=schedule"*) echo 0 ;;
+esac
+GH
+chmod +x "$tmp/bin/gh"
+notice_env() { PATH="$tmp/bin:$PATH" GH_TOKEN=x FACTORY_REPO=o/factory WRANGLER_CONFIG="$tmp/wrangler.jsonc" APPS_FILE="$tmp/apps.json" HEALTH_NOW=$now REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 "$@"; }
+out=$(notice_env bash "$here/report.sh" --dry-run 2>/dev/null)
+check "notices: one short section" 1 "$(grep -c '^### Notices' <<<"$out" || true)"
+check "notices: grouped by cause across repos (numbers ignored)" 1 "$(grep -c 'Node.js 20 is deprecated (v[0-9]*)`: 2 times in backpack, factory' <<<"$out" || true)"
+check "notices: the factory's own best-effort warning is not a notice" 0 "$(grep -c 'package-lock' <<<"$out" || true)"
+check "notices: the update carries a hidden marker for the next report" 1 "$(grep -c '^<!-- factory-notices: deprecation:backpack deprecation:factory -->' <<<"$out" || true)"
+check "notices: left out without a token" 0 "$(REPORT_ISSUES_FILE="$tmp/issues.json" REPORT_NOW=$now REPORT_NO_LLM=1 bash "$here/report.sh" --dry-run 2>/dev/null | grep -c '^### Notices' || true)"
+# Filing: a fake Linear. The previous report listed a deprecation for backpack only, so only backpack gets a ticket.
+cat > "$tmp/bin/curl" <<'CU'
+#!/usr/bin/env bash
+q=$(tr '\n' ' ' <<<"$*"); NONE='{"data":{"issues":{"nodes":[]}}}'
+echo "$q" >> "$LINEAR_LOG"
+case "$q" in
+  *issueCreate*) echo '{"data":{"issueCreate":{"issue":{"identifier":"KV-90","url":"https://linear.app/x/KV-90"}}}}' ;;
+  *projects\(first*) echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s1","name":"Todo","type":"unstarted"}]},"labels":{"nodes":[{"id":"o1","name":"Agent","parent":{"name":"Origin"}},{"id":"l1","name":"factory:health","parent":null}]}}]}}]}}}' ;;
+  *"Health check:"*) echo "${HEALTH_ISSUES:-$NONE}" ;;
+  *projectUpdates*) printf '{"data":{"project":{"projectUpdates":{"nodes":[{"body":"old\\n\\n<!-- factory-notices: deprecation:backpack -->"}]}}}}\n' ;;
+  *"issues(first"*) echo '{"data":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}' ;;
+  *projectUpdateCreate*) echo '{"data":{"projectUpdateCreate":{"projectUpdate":{"url":"https://linear.app/update/1"}}}}' ;;
+  *) echo '{"data":{}}' ;;
+esac
+CU
+chmod +x "$tmp/bin/curl"
+: > "$tmp/linear.log"
+out=$(LINEAR_API_KEY=k LINEAR_LOG="$tmp/linear.log" REPORT_USAGE_FILE="$tmp/no-usage.json" notice_env env -u REPORT_ISSUES_FILE bash "$here/report.sh" 2>&1) && rc=0 || rc=$?
+check "deprecation: exit code" 0 "$rc"
+check "deprecation: one ticket, for the repo that had it twice in a row" 1 "$(grep -c 'issueCreate' "$tmp/linear.log" || true)"
+check "deprecation: the ticket names backpack and carries its marker" 1 "$(grep -c 'deprecation-backpack' "$tmp/linear.log" | sed 's/^[0-9]*$/1/')"
+check "deprecation: not for the other repo" 0 "$(grep 'issueCreate' "$tmp/linear.log" | grep -c 'deprecation-factory' || true)"
+check "deprecation: the report is posted" 1 "$(grep -c 'Posted the weekly factory report' <<<"$out" || true)"
+: > "$tmp/linear.log"
+HEALTH_ISSUES='{"data":{"issues":{"nodes":[{"id":"u","identifier":"KV-80","description":"Health check: `deprecation-backpack`","labels":{"nodes":[]},"attachments":{"nodes":[]},"state":{"name":"Todo","type":"unstarted"}}]}}}' \
+  LINEAR_API_KEY=k LINEAR_LOG="$tmp/linear.log" REPORT_USAGE_FILE="$tmp/no-usage.json" notice_env env -u REPORT_ISSUES_FILE bash "$here/report.sh" >/dev/null 2>&1 || true
+check "deprecation: at most one ticket per repo (an existing one is found by its marker)" 0 "$(grep -c 'issueCreate' "$tmp/linear.log" || true)"
+
 exit $fail

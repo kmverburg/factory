@@ -5,22 +5,26 @@
 # reported (a missing token) calls `skip`, so one root cause makes one ticket, not ten.
 # No check ever prints or logs a secret: tokens only reach curl through stdin, and messages hold status codes only.
 
+# Every result has a level (docs/health-check.md): "broken" (default; something that stops the factory or an app: becomes a ticket,
+# after a second look) or "notice" (set CHECK_LEVEL=notice before `finish`: never a ticket in the daily check).
 PROBLEMS=()
+CHECK_LEVEL=broken
 problem() { PROBLEMS+=("$1"); }
 finish() { # $1 = id, $2 = title, $3 = how to fix
   if [ "${#PROBLEMS[@]}" -eq 0 ]; then
-    jq -nc --arg id "$1" --arg t "$2" '{id: $id, title: $t, ok: true}' >> "$RESULTS"
+    jq -nc --arg id "$1" --arg t "$2" --arg l "$CHECK_LEVEL" '{id: $id, title: $t, level: $l, ok: true}' >> "$RESULTS"
   else
-    jq -nc --arg id "$1" --arg t "$2" --arg f "$3" --arg m "$(printf -- '- %s\n' "${PROBLEMS[@]}")" '{id: $id, title: $t, ok: false, message: $m, fix: $f}' >> "$RESULTS"
+    jq -nc --arg id "$1" --arg t "$2" --arg f "$3" --arg l "$CHECK_LEVEL" --arg m "$(printf -- '- %s\n' "${PROBLEMS[@]}")" '{id: $id, title: $t, level: $l, ok: false, message: $m, fix: $f}' >> "$RESULTS"
   fi
-  PROBLEMS=()
+  PROBLEMS=(); CHECK_LEVEL=broken
 }
 # A check that had nothing to look at: not a failure and not a pass, so an open ticket is left alone.
 unknown() { # $1 = id, $2 = title, $3 = why
   echo "nothing to look at for $1: $3" >&2; PROBLEMS=()
-  jq -nc --arg id "$1" --arg t "$2" '{id: $id, title: $t, ok: true, unknown: true}' >> "$RESULTS"
+  jq -nc --arg id "$1" --arg t "$2" --arg l "$CHECK_LEVEL" '{id: $id, title: $t, level: $l, ok: true, unknown: true}' >> "$RESULTS"
+  CHECK_LEVEL=broken
 }
-skip() { echo "skipped $1: $2" >&2; PROBLEMS=(); }
+skip() { echo "skipped $1: $2" >&2; PROBLEMS=(); CHECK_LEVEL=broken; }
 
 # $1 = token, $2 = URL. Prints "HTTP-status<TAB>body-file"; the token goes to curl through stdin only.
 bearer_get() {
@@ -419,6 +423,24 @@ schedule_interval() {
   done | sort -n | head -n1
 }
 
+# $1 = a failed workflow run (JSON). Starts it again once (`rerun`: the same run, attempt 2) and waits up to HEALTH_RERUN_WAIT
+# seconds (default 600) for it. Prints success, failure, pending (not finished in time) or refused (could not be started, for
+# example when the factory app's token has no `actions: write`). A run that is already an attempt 2 is never started again.
+rerun_once() {
+  local id attempt waited=0 limit=${HEALTH_RERUN_WAIT:-600} st
+  id=$(jq -r .id <<<"$1"); attempt=$(jq -r '.run_attempt // 1' <<<"$1")
+  if [ "$attempt" -gt 1 ]; then echo failure; return 0; fi
+  if ! gh api -X POST "repos/$FACTORY_REPO/actions/runs/$id/rerun" >/dev/null 2>&1; then echo refused; return 0; fi
+  while [ "$waited" -le "$limit" ]; do
+    st=$(gh api "repos/$FACTORY_REPO/actions/runs/$id" --jq '[.status, (.conclusion // ""), (.run_attempt // 1)] | @tsv' 2>/dev/null) || st=""
+    if [ "$(cut -f1 <<<"$st")" = completed ] && [ "$(cut -f3 <<<"$st")" -gt 1 ] 2>/dev/null; then
+      case "$(cut -f2 <<<"$st")" in success) echo success ;; *) echo failure ;; esac; return 0
+    fi
+    sleep "${HEALTH_POLL:-20}"; waited=$((waited + ${HEALTH_POLL:-20}))
+  done
+  echo pending
+}
+
 # $1 = workflow file (path), uses $SCHEDULE_NOW (epoch). One result per scheduled workflow: `scheduled-<name>`.
 # Ignored: cancelled, skipped and in-progress runs. A job that runs more than once a day is flagged only when its two latest
 # finished runs both failed; a daily or weekly job after one. Also flagged: no run for more than twice its interval plus 60 minutes (at least 48 hours for a job that runs more than once a day).
@@ -432,6 +454,17 @@ check_scheduled_workflow() {
   # Finished runs that say something: success, failure, timed_out. Newest first.
   failing=$(jq -c --argjson n "$need" '[.workflow_runs[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse
     | if length >= $n and ([.[0:$n][] | select(.conclusion != "success")] | length) == $n then .[0] else empty end' <<<"$runs")
+  local again="" rerun_note=""
+  # A failed job that isn't a daily one is started again once: only when that run fails too is it a problem (docs/health-check.md).
+  if [ -n "$failing" ] && [ "$interval" -ne 1440 ] && [ -z "$DRY_RUN" ]; then
+    again=$(rerun_once "$failing")
+    case "$again" in
+      success) failing="" ;;
+      pending) unknown "scheduled-${file%.yml}" "$name failed" "the run started again hasn't finished"; return 0 ;;
+      refused) rerun_note=" It could not be started again (the factory app's token may lack \`actions: write\`)." ;;
+      *) rerun_note=" It was started again once and failed again." ;;
+    esac
+  fi
   if [ -n "$failing" ]; then
     local url msg job step ann since
     url=$(jq -r .html_url <<<"$failing")
@@ -443,7 +476,7 @@ check_scheduled_workflow() {
     since=$(jq -r '[.workflow_runs[] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))] | sort_by(.created_at) | reverse
       | (map(.conclusion == "success") | index(true)) as $i | (if $i == null then . else .[0:$i] end) | last | .created_at[0:10]' <<<"$runs")
     if [ -n "$msg" ]; then msg="failed: \`$msg\`"; else msg="failed (no error line in the run's annotations)"; fi
-    problem "The latest run of *$name* (\`$file\`) $msg. Run: $url. Failing since $since."
+    problem "The latest run of *$name* (\`$file\`) $msg. Run: $url. Failing since $since.$rerun_note"
     [ -z "$step" ] || problem "Failed job and step: $step."
   fi
   title="$name failed"
@@ -483,19 +516,26 @@ mask_warning() {
   tr -d '\r`' | tr -c '[:print:]\n' ' ' | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g; s/(gh[pousr]_|github_pat_|sk-ant-|lin_api_|xox[a-z]-)[A-Za-z0-9_-]+/<token>/g; s/[A-Za-z0-9_+\/=-]{32,}/<token>/g' | cut -c1-300
 }
 
+# The factory's own best-effort steps warn when they carry on without something (a directory without a lockfile, a Linear call that
+# failed, no usable Claude text). Those lines say nothing about the code or its actions, so they are not notices. A step that loses
+# work (a ticket that could not be created) is an ::error:: and fails its own run, so it is broken, not a notice.
+BEST_EFFORT_RE='has no package-lock\.json|npm ci failed in|Linear lookup failed|Linear (comment|description|label|state|upload) |Linear gave no|Claude gave no usable|Could not record Claude usage|Could not send the usage record|Foreman answered HTTP|Uploading .* to Linear failed|Could not (comment on|change the state of|add label|relate|rewrite|find or create label|read usage artifact|list the artifacts)|Couldn.t collect check details|Couldn.t read the PR head commit|Linear (project|issue|user|state|label)|FACTORY_APP_TOKEN is not set|hit the 2000-event limit|No publish times|More than [0-9]+ tickets|never uses Agent Ready|Not filing manual ticket|Could not read what shipped|pending after waiting'
+
 # $1 = repo ("owner/name"). Reads the last 24 hours of Actions runs (every workflow, so the builder's job logs too): the
 # `warning` annotations of each job, and in its log the `##[warning]` lines, npm "deprecated" notices and Node
-# DeprecationWarnings. One result `warnings-<repo>`: a ticket naming repo, workflow, job and warning text, one per repo
-# (the marker finds an open ticket, so no duplicates). Only reports; never fails a run. Caps: 30 runs, 60 jobs per repo.
+# DeprecationWarnings. One result `warnings-<repo>` of level **notice**: never a ticket in the daily check; the weekly report
+# lists them (HEALTH_WARN_WINDOW seconds back, default one day; every warning is also appended to $NOTICES_FILE when set).
+# Only reports; never fails a run. Caps: 30 runs, 60 jobs per repo.
 check_workflow_warnings() {
   local repo=$1 name=${1##*/} runs since merged n_runs found rid wf url jobs jid jname n=0 line
   found="$TMP/warnings-$name.jsonl"
   runs=$(gh api "repos/$repo/actions/runs?per_page=30" 2>/dev/null) || runs=""
   if ! jq -e '.workflow_runs | type == "array"' <<<"$runs" >/dev/null 2>&1; then skip "warnings-$name" "could not read its runs"; return 0; fi
-  since=$(date -u -d "@$(( ${HEALTH_NOW:-$(date -u +%s)} - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
+  since=$(date -u -d "@$(( ${HEALTH_NOW:-$(date -u +%s)} - ${HEALTH_WARN_WINDOW:-86400} ))" +%Y-%m-%dT%H:%M:%SZ)
   # Runs from before the latest merge to main say nothing about the code as it is now (a fix may have landed since).
   merged=$(gh api "repos/$repo/commits/main" --jq '.commit.committer.date' 2>/dev/null) || merged=""
   case "$merged" in [0-9][0-9][0-9][0-9]-*Z) if [[ "$merged" > "$since" ]]; then since=$merged; fi ;; esac
+  CHECK_LEVEL=notice
   : > "$found"
   n_runs=$(jq -r --arg s "$since" '[.workflow_runs[] | select(.created_at >= $s)] | length' <<<"$runs")
   while IFS=$'\t' read -r rid wf url; do
@@ -509,13 +549,14 @@ check_workflow_warnings() {
           | sed -E 's/^[0-9T:.Z-]+ //' \
           | grep -E '^##\[warning\]|^npm warn deprecated|DeprecationWarning' | sed -E 's/^##\[warning\]//' | head -n 20
       } | while IFS= read -r line; do
-        [ -n "$line" ] && printf '%s\n' "$line" | mask_warning | jq -Rc --arg w "$wf" --arg j "$jname" --arg u "$url" '{workflow: $w, job: $j, url: $u, text: .}'
+        [ -n "$line" ] && ! grep -qE "$BEST_EFFORT_RE" <<<"$line" && printf '%s\n' "$line" | mask_warning | jq -Rc --arg w "$wf" --arg j "$jname" --arg u "$url" '{workflow: $w, job: $j, url: $u, text: .}'
       done >> "$found" || true
     done < <(jq -r '.jobs[]? | [.id, .name] | @tsv' <<<"$jobs")
   done < <(jq -r --arg s "$since" '.workflow_runs[] | select(.created_at >= $s) | [.id, (.name // "workflow" | gsub("[\t\n`]"; " ")), .html_url] | @tsv' <<<"$runs")
   if [ "$n_runs" -eq 0 ]; then unknown "warnings-$name" "warnings in the workflow runs of $name" "no runs since $since"; return 0; fi
+  [ -z "${NOTICES_FILE:-}" ] || jq -c --arg r "$repo" '. + {repo: $r}' "$found" >> "$NOTICES_FILE"
   # One bullet per (workflow, warning): how many jobs had it, and a link to the latest run.
   while IFS= read -r line; do problem "$line"; done < <(jq -rs 'group_by([.workflow, .text]) | .[] | "*\(.[0].workflow)* (job `\(.[0].job | gsub("`"; ""))`, \(length) time\(if length > 1 then "s" else "" end) in the last 24 hours): `\(.[0].text)`. Run: \(.[0].url)"' "$found")
   finish "warnings-$name" "warnings in the workflow runs of $name" \
-    "Open the run, read the warning and fix its cause (for a deprecated action: bump it to a version that targets a supported Node version). The check only reports; for a repo that is not this one, change its workflow through the factory caller template or an app ticket."
+    "Notice only (never a ticket in the daily check; the weekly factory report lists it). Read the warning and fix its cause (for a deprecated action: bump it to a version that targets a supported Node version)."
 }

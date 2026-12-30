@@ -4,6 +4,17 @@ The factory checks itself every day and files a Linear ticket for each thing tha
 
 `.github/workflows/health.yml` runs `agents/health/health.sh` every day at 04:30 UTC. Start it by hand under Actions → *Factory health check* → *Run workflow*. **Dry run** (ticked by default) prints the results and doesn't touch Linear. `bash agents/health/test.sh` tests it with a fake `gh` and `curl`.
 
+## Levels: broken or notice
+
+Koen only hears about what stops the factory or an app (KV-174). Every result has a **level**:
+
+- **broken**: the relay, the secrets, GitHub, Cloudflare, Access, Linear, the Linear queries and a failed scheduled workflow. Becomes a ticket, but only after a **second look**: a broken result that fails is checked again `HEALTH_RETRY_DELAY` seconds later (default 300) in the same run, and becomes a ticket only if it fails twice. A pass the second time was a blip: no ticket, and an open ticket is left alone (the result is *unknown*).
+- **notice**: workflow warnings (`warnings-<repo>`). Never a ticket in the daily check. The [weekly factory report](weekly-report.md#notices) lists them in one short section grouped by cause across all repos. The only notice that becomes a ticket is a **deprecation**, at most one per repo, when it was in two weekly reports in a row.
+
+A failed scheduled workflow that is not a daily job is **started again once** by the check (`gh api -X POST …/runs/<id>/rerun`, then it waits up to `HEALTH_RERUN_WAIT` seconds, default 600): only if that run fails too is it a ticket, and the ticket says so. A run that already is a second attempt is never started again, and a dry run starts nothing. Starting a run needs `actions: write` on the factory app's token; if GitHub refuses, the ticket says it could not be started again.
+
+Warnings from the factory's own best-effort steps (a directory without a lockfile, a Linear call that failed, no usable Claude text; `BEST_EFFORT_RE` in `agents/health/checks.sh`) are not notices. A step that **loses work** (a ticket that could not be created) logs an `::error::` and fails its own run (the caller sync, the log scout, the dependency check, the deploy watch and the secret scan do), so it shows up as a failed scheduled workflow, which is broken.
+
 ## What it checks
 
 Each check is a result with an id; a failed one becomes one ticket.
@@ -18,7 +29,7 @@ Each check is a result with an id; a failed one becomes one ticket.
 | `linear-<repo>` | the last agent PR merged more than 2 hours ago has a Linear ticket that links it and is Done |
 | `secret-<NAME>` | every secret the workflows use is set, has the right format (length, prefix) and passes one harmless API call: Linear `viewer`, Cloudflare token verify, GitHub app token creation |
 | `scheduled-<workflow>` | one per workflow in `.github/workflows/` that has a `schedule:` trigger (read from the files, not a fixed list), see [Scheduled workflows](#scheduled-workflows) |
-| `warnings-<repo>` | one per repo in `PROJECT_REPOS` (the factory included): warnings in the last 24 hours of its GitHub Actions runs, see [Workflow warnings](#workflow-warnings) |
+| `warnings-<repo>` | **notice**, never a ticket: one per repo in `PROJECT_REPOS` (the factory included): warnings in the last 24 hours of its GitHub Actions runs, see [Workflow warnings](#workflow-warnings) |
 | `linear-queries` | every GraphQL **query** in `agents/lib/linear.sh` and `relay/src/index.ts` runs against the real Linear API, with sample values from the *Factory* project, and succeeds. This catches problems the tests (which fake Linear) can't, like [KOE-32](https://linear.app/koenv/issue/KV-32/bug-relay-doesnt-release-blocked-tickets-when-their-blocker-is-done)'s oversized query |
 
 Existing tickets are found by the `Health check: <id>` marker among all open tickets of the **team** (whatever project they are in: the builder may have moved one to an app's project), with or without the label; the label is added (and created if the team has none) when missing.
@@ -46,7 +57,7 @@ A deprecation notice ("Node.js 20 is deprecated … actions/create-github-app-to
 - the check-run annotations with level `warning` (`GET /repos/{repo}/check-runs/{job}/annotations`), and
 - the job log's `##[warning]` lines, `npm warn deprecated` lines and Node `DeprecationWarning` lines (`GET /repos/{repo}/actions/jobs/{job}/logs`). The builder's log is a job log like the others; other text in it is not scanned.
 
-Only runs created after the latest commit on the repo's `main` count: a warning from before a fix was merged says nothing about the code now. When no run is left to look at, the result is *unknown* (see [Tickets](#tickets)). Each repo gets the result `warnings-<repo>`, so one ticket "Factory health: warnings in the workflow runs of <repo>" lists every distinct warning with its workflow, job, how often it appeared and a run link. It is found again by its marker (no duplicate while one is open; the description is refreshed with the current warnings), and gets the usual "problem is gone" comment once a day passes without warnings. Repos whose runs can't be read are skipped with a note.
+Only runs created after the latest commit on the repo's `main` count: a warning from before a fix was merged says nothing about the code now. When no run is left to look at, the result is *unknown* (see [Tickets](#tickets)). Each repo gets the result `warnings-<repo>` with the level **notice**: the daily check prints it (`NOTICE warnings-<repo>`) and files nothing. The weekly report runs the same function over the last 7 days (`HEALTH_WARN_WINDOW`) for every repo, groups the warnings by cause across repos and lists them, see [weekly report](weekly-report.md#notices). An old `warnings-<repo>` ticket is still closed by the usual "problem is gone" comment once a day passes without warnings. Repos whose runs can't be read are skipped with a note.
 
 Log text is untrusted: it is masked (emails, token-like strings), stripped of backticks and control characters, cut at 300 characters and shown only inside code spans. The check never fails a run on a warning and doesn't fix anything; it can't see warnings in the app repos' own code or dependencies beyond what their workflow logs print. Tests: the "warnings" cases in `agents/health/test.sh`.
 
@@ -69,6 +80,7 @@ Both remember their retry in a hidden marker in the comment on the ticket (`<!--
 
 ## Tickets
 
+- Only **broken** results that failed twice become tickets (see [Levels](#levels-broken-or-notice)).
 - Title `Factory health: <what is wrong>`, in the **Factory** project, **Todo**, labels **Origin › Agent** and `factory:health`. Never Agent Ready. The text says what is wrong and how to fix it.
 - A failure that has an open ticket (matched by the `Health check: \`<id>\`` line in its description, in any project of the team) updates that ticket's description instead of creating a new one.
 - **A check that passes on real evidence closes its ticket:** one short comment ("this problem is gone"), `Health status: resolved` in the description and the state **Done**. A ticket with an open pull request (a linked PR, or one whose state can't be read) is never closed by the check; the fix is still on its way.

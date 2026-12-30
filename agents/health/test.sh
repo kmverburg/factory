@@ -29,6 +29,8 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
 case "$*" in
+  *"-X POST"*"/rerun") [ -z "$RERUN_REFUSED" ] || exit 1 ;;
+  *"--jq .allow_auto_merge") if [ -n "$FLAKY" ] && [ "$(grep -c 'allow_auto_merge' "$GH_LOG")" -le 2 ]; then echo false; else echo "${AUTO_MERGE:-true}"; fi ;;
   *"/commits/main --jq .commit.committer.date"*) printf '%s\n' "${MAIN_DATE-2025-12-01T00:00:00Z}" ;;
   "pr view"*) printf '%s\n' "${PR_STATE-MERGED}" ;;
   *"/actions/runs?per_page=30"*) printf '%s' "${WARN_RUNS-}" ;;
@@ -49,6 +51,7 @@ case "$*" in
   *"/actions/workflows/weekly.yml/runs"*) printf '%s' "${RUNS_WEEKLY-}" ;;
   *"/actions/runs/"*"/jobs"*) printf '77\tbuild\tRun the thing\n' ;;
   *"/check-runs/77/annotations"*) printf '%s\n' "${ANNOTATION-Process completed with exit code 1.}" ;;
+  "api repos/o/factory/actions/runs/"[0-9]*" --jq "*) printf 'completed\t%s\t2\n' "${RERUN_RESULT-failure}" ;;
   *"/actions/workflows/"*) ;;
   *"repos/o/factory/commits"*"/check-runs"*) echo "Workers Builds: factory" ;;
   *"/check-runs"*) printf 'check\nDeploy / check\n' ;;
@@ -113,7 +116,7 @@ done
 printf 'name: Not scheduled\non:\n  push:\n' > "$tmp/wf/push.yml"
 printf 'name: Factory health check\non:\n  schedule:\n    - cron: "30 4 * * *"\n' > "$tmp/wf/health.yml"
 HEALTH_NOW=$(date -u -d 2026-01-02T12:00:00Z +%s)
-export SCHEDULE_DIR="$tmp/wf" HEALTH_NOW
+export SCHEDULE_DIR="$tmp/wf" HEALTH_NOW HEALTH_RETRY_DELAY=0 HEALTH_POLL=0 HEALTH_RERUN_WAIT=0
 # runs "conclusion@date ..." (newest first); "inprogress" and "cancelled" are statuses/conclusions that must be ignored.
 runs() {
   local out="" r id=100
@@ -185,6 +188,38 @@ check "scheduled: a still failing job updates its ticket, no new one" 0 "$(mutat
 OPEN_ISSUES=$SCHED_OPEN sched
 check "scheduled: a recovered job gets one comment" 1 "$(count 'commentCreate' "$CURL_LOG")"
 check "scheduled: the ticket says resolved" 1 "$(count 'Health status: resolved (checked 2026-01-02)' "$CURL_LOG")"
+# KV-174: a failed job that isn't a daily one is started again once; only a second failure is a problem.
+WF=$(runs failure@2026-01-02T07:00:10Z success@2025-12-26T07:00:10Z)
+RUNS_WEEKLY=$WF RERUN_RESULT=success sched
+check "rerun: a weekly job that failed is started again once" 1 "$(count '\-X POST repos/o/factory/actions/runs/101/rerun' "$GH_LOG")"
+check "rerun: it passes the second time, so no ticket" 0 "$(mutations issueCreate)"
+RUNS_WEEKLY=$WF RERUN_RESULT=failure sched
+check "rerun: it fails the second time, so a ticket" 1 "$(count 'Factory health: Weekly job failed' "$CURL_LOG")"
+check "rerun: the ticket says it was started again" 1 "$(count 'started again once and failed again' "$CURL_LOG")"
+RUNS_WEEKLY=$WF RERUN_REFUSED=1 sched
+check "rerun: a refused start is a ticket that says why" 1 "$(count 'could not be started again' "$CURL_LOG")"
+RUNS_WEEKLY=$(printf '{"workflow_runs":[{"id":101,"run_attempt":2,"status":"completed","conclusion":"failure","created_at":"2026-01-02T07:00:10Z","html_url":"https://gh/run/101"}]}') sched
+check "rerun: a run that already is a second attempt is never started again" 0 "$(count '\-X POST' "$GH_LOG")"
+check "rerun: and it is a ticket" 1 "$(count 'Factory health: Weekly job failed' "$CURL_LOG")"
+RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z success@2026-01-01T05:00:10Z) sched
+check "rerun: a daily job is not started again" 0 "$(count '\-X POST' "$GH_LOG")"
+check "rerun: a daily job that failed is a ticket" 1 "$(count 'Factory health: Daily job failed' "$CURL_LOG")"
+RUNS_WEEKLY=$WF sched --dry-run
+check "rerun: a dry run starts nothing" 0 "$(count '\-X POST' "$GH_LOG")"
+
+# KV-174: levels and the second look. Broken results are checked again in the same run; only two failures are a ticket.
+FLAKY=1 run
+check "second look: fails once, passes the second time: no ticket" 0 "$(mutations issueCreate)"
+check "second look: it said it looked again" 1 "$(count 'checking again' "$tmp/out.txt")"
+check "second look: the flaky result is unknown, not a failure" 2 "$(count '^unknown github-' "$tmp/out.txt")"
+FLAKY=1 OPEN_ISSUES=$OPEN run
+check "second look: a blip leaves an open ticket alone" 0 "$(count 'issueUpdate\|commentCreate' "$CURL_LOG")"
+AUTO_MERGE=false run
+check "second look: failing twice is a ticket (per repo)" 2 "$(mutations issueCreate)"
+check "second look: the checks ran twice" 4 "$(count 'allow_auto_merge' "$GH_LOG")"
+run
+check "second look: nothing broken: no second round" 2 "$(count 'allow_auto_merge' "$GH_LOG")"
+
 unset SCHEDULE_DIR
 # With no workflows dir override the real workflows are read; unreadable runs are skipped.
 run --dry-run
@@ -198,12 +233,12 @@ WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run --dry-run
 check "warnings: a run without warnings passes" 2 "$(count '^ok    warnings-' "$tmp/out.txt")"
 NODE20='Node.js 20 is deprecated. The following actions target Node.js 20: actions/create-github-app-token@v2. Mail me at a@b.nl token ghp_abcdefghijklmnop `rm -rf`'
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run --dry-run
-check "warnings: a warning annotation fails the check of each repo" 2 "$(count 'FAIL  warnings-' "$tmp/out.txt")"
+check "warnings: a warning is a notice for each repo" 2 "$(count 'NOTICE warnings-' "$tmp/out.txt")"
 check "warnings: names workflow, job and text" 2 "$(count '\*Deploy\* (job .deploy-job., 1 time in the last 24 hours): .Node.js 20 is deprecated' "$tmp/out.txt")"
 check "warnings: has the run link" 2 "$(count 'Run: https://gh/run/5' "$tmp/out.txt")"
 check "warnings: failure and notice annotations are not reported" 0 "$(count 'exit code 1\|just a notice' "$tmp/out.txt")"
 check "warnings: emails and tokens are masked, backticks dropped" 0 "$(count 'a@b.nl\|ghp_abcdef' "$tmp/out.txt")"
-check "warnings: the title names the repo" 1 "$(count 'FAIL  warnings-backpack: warnings in the workflow runs of backpack' "$tmp/out.txt")"
+check "warnings: the title names the repo" 1 "$(count 'NOTICE warnings-backpack: warnings in the workflow runs of backpack' "$tmp/out.txt")"
 WARN_LOG='2026-01-02T08:00:01.0000000Z ##[warning]Node.js 20 is deprecated\n2026-01-02T08:00:02.0000000Z npm warn deprecated left-pad@1.0.0: gone\n2026-01-02T08:00:03.0000000Z (node:7) DeprecationWarning: Buffer()\n2026-01-02T08:00:04.0000000Z normal line mentioning deprecated code\n' \
   WARN_ANN='[]' WARN_RUNS=$(wr Factory 2026-01-02T08:00:00Z) run --dry-run
 check "warnings: npm warn deprecated log lines are found" 2 "$(count 'npm warn deprecated left-pad' "$tmp/out.txt")"
@@ -215,14 +250,19 @@ check "warnings: runs older than 24 hours are ignored (nothing to look at: unkno
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) MAIN_DATE=2026-01-02T09:00:00Z run --dry-run
 check "warnings: runs older than the latest merge to main are ignored" 2 "$(count '^unknown warnings-' "$tmp/out.txt")"
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) MAIN_DATE=2026-01-02T07:00:00Z run --dry-run
-check "warnings: runs after the latest merge are looked at" 2 "$(count 'FAIL  warnings-' "$tmp/out.txt")"
+check "warnings: runs after the latest merge are looked at" 2 "$(count 'NOTICE warnings-' "$tmp/out.txt")"
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
-check "warnings: a warning becomes a ticket per repo" 2 "$(mutations issueCreate)"
-check "warnings: the ticket carries the marker" 1 "$(fcount 'Health check: `warnings-backpack`' | sed 's/^[0-9]*$/1/')"
-WOPEN='{"data":{"issues":{"nodes":[{"id":"u7","identifier":"KV-70","labels":{"nodes":[{"name":"factory:health"}]},"description":"x\n\nHealth check: `warnings-backpack`\nHealth status: failing (checked 2026-01-01)"}]}}}'
-OPEN_ISSUES=$WOPEN WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
-check "warnings: no duplicate ticket while one is open (only the other repo gets one)" 1 "$(mutations issueCreate)"
-check "warnings: the open ticket is updated" 1 "$(count 'issueUpdate' "$CURL_LOG")"
+check "warnings: a notice never becomes a ticket" 0 "$(mutations issueCreate)"
+check "warnings: the daily check says it is left to the weekly report" 2 "$(count "no ticket (listed in the weekly factory report)" "$tmp/out.txt")"
+check "warnings: the level is notice in the results" 2 "$(count 'NOTICE warnings-' "$tmp/out.txt")"
+OPEN_ISSUES=$(jq -nc '{data:{issues:{nodes:[{id:"u7",identifier:"KV-70",labels:{nodes:[{name:"factory:health"}]},description:"x\n\nHealth check: `warnings-backpack`\nHealth status: failing (checked 2026-01-01)"}]}}}') \
+  WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
+check "warnings: an old ticket is left alone while the notice is still there" 0 "$(count 'issueUpdate\|commentCreate' "$CURL_LOG")"
+# The factory's own best-effort warnings and lost-work errors are not notices.
+WARN_LOG='2026-01-02T08:00:01.0000000Z ##[warning]apps/web has no package-lock.json; skipped\n2026-01-02T08:00:02.0000000Z ##[warning]Linear lookup failed\n2026-01-02T08:00:03.0000000Z ##[warning]Claude gave no usable text; using the plain ticket text\n' \
+  WARN_ANN='[]' WARN_RUNS=$(wr Factory 2026-01-02T08:00:00Z) run --dry-run
+check "warnings: best-effort warnings of the factory itself are not notices" 0 "$(count 'NOTICE warnings-' "$tmp/out.txt")"
+check "warnings: a directory without a lockfile is not a notice" 0 "$(count 'package-lock' "$tmp/out.txt")"
 WARN_RUNS='' run --dry-run
 check "warnings: unreadable runs are skipped, not failed" 0 "$(count '^ok    warnings-\|FAIL  warnings-' "$tmp/out.txt")"
 
