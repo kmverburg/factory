@@ -1,0 +1,9 @@
+{
+  "name": "backpack",
+  "private": true,
+  "scripts": { "test": "playwright test" },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "wrangler": "4.173.1"
+  }
+}

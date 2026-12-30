@@ -28,13 +28,14 @@ Code: `agents/deps/` (`deps.sh`, `target.jq`, `ticket.jq`), workflow `.github/wo
 
 The reviewer's rule stays: dependency changes are escalated, except where Koen has made an exception (see [KV-47](https://linear.app/koenv/issue/KV-47/shorter-escalations-and-learn-from-what-koen-always-approves)) and except the **auto-merge gate** (KV-132, `agents/review/deps-gate.sh` + `deps-gate.jq`). A dependency PR is approved and auto-merged (ticket Done, label Autonomous, counted as an autonomous delivery in the weekly report and Foreman) only when **all** hold:
 
-1. it is a routine PR with only patch bumps, or a security fix;
-2. no dependency jumps a major version (a security fix that needs a major bump goes to Needs Human with a note saying why);
-3. all required checks pass, including the Cloudflare preview build;
+1. it is a routine PR or a security fix, and every package **in `package.json`** (the ones we chose) has only a patch or minor bump. A range such as `^4` → `^4.173.1` is read as 4.0.0 → 4.173.1 (a minor bump). A minor bump of a 0.x package counts as breaking and goes to Koen (a security fix excepted);
+2. no such package jumps a major version (a security fix that needs a major bump goes to Needs Human with a note saying why);
+3. all required checks pass, including the Cloudflare preview build. A failed GitHub Actions check is run again once per commit before the PR goes to Koen (the reviewer comments when it does; Cloudflare builds can't be run again this way);
 4. the reviewer agent finds nothing wrong;
-5. it changes only dependency files (`package.json` dependency versions and `package-lock.json`), no workflow or source changes.
+5. it changes only dependency files (`package.json` dependency versions and `package-lock.json`), no workflow or source changes;
+6. in the lockfile no package gets a new install script and none comes from outside the npm registry (git, tarball URL, local link).
 
-Minor and major bumps keep the old flow (Needs Human, Koen approves). A missing, pre-release or unparseable version counts as "not patch". When a condition fails the escalation comment names which one. Test: `bash agents/review/test-deps-gate.sh`.
+Packages deeper in the lockfile are **not** judged by version: their pre-release versions, major jumps, additions and removals don't block a merge. A dependency added or removed in `package.json` itself, a version that can't be read as x.y.z (`*`, `>=`, a pre-release), and a major bump still go to Needs Human, and so does a major update (the old flow, Koen approves). When a condition fails the escalation comment names which one. Tests: `bash agents/review/test-deps-gate.sh` (the lockfiles of factory PRs 76 and 79, feast 60, backpack 25 and foreman 10 are in `agents/review/fixtures/deps/`, trimmed to versions, sources and install-script flags).
 
 ## Setup
 

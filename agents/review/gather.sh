@@ -45,6 +45,11 @@ echo "is_follow_up=$is_follow_up" >> "$GITHUB_OUTPUT"
 
 # Other CI checks (not the factory's own jobs): wait for them, then save what failed.
 checks_wait || true
+# A dependency update (KV-171): a failed check is run again once before it goes to Koen.
+if [ -f .factory-review/ticket-info.json ] && [ "$agent_pr" = "true" ] \
+  && jq -e '(.labels // []) | index("factory:dependencies") != null' .factory-review/ticket-info.json >/dev/null 2>&1; then
+  checks_rerun_once || true
+fi
 checks_collect_failed .factory-review/checks || echo "::warning::Couldn't collect check details."
 
 # GitHub's own merge status (KV-80): a conflicting PR is never approved. GitHub needs a moment after a push to work it out.

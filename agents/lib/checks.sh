@@ -29,6 +29,26 @@ checks_wait() {
   done
 }
 
+# KV-171: runs the failed GitHub Actions checks of the PR's current head again, once per commit, and waits for them.
+# A marker comment makes sure it happens only once; checks outside Actions (Cloudflare builds) can't be run again this way.
+# Prints nothing and returns 0 when there is nothing to do. Never fails.
+checks_rerun_once() {
+  local sha info failed ids id
+  sha=$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid 2>/dev/null) || return 0
+  [ -n "$sha" ] || return 0
+  info=$(gh pr view "$PR_NUMBER" --json comments 2>/dev/null) || return 0
+  jq -e --arg m "<!-- factory-checks-rerun: $sha -->" '[.comments[]?.body | select(contains($m))] | length > 0' <<<"$info" >/dev/null 2>&1 && return 0
+  failed=$(checks_list | jq -c '[.[] | select(.bucket == "fail")]')
+  [ "$(jq length <<<"$failed")" != "0" ] || return 0
+  ids=$(jq -r '.[].link // empty' <<<"$failed" | sed -nE 's#.*/actions/runs/([0-9]+).*#\1#p' | sort -u)
+  [ -n "$ids" ] || return 0
+  for id in $ids; do gh run rerun "$id" --failed >/dev/null 2>&1 || echo "::warning::Could not run check run $id again."; done
+  gh pr comment "$PR_NUMBER" --body "🔁 A check failed on this dependency update, so it is run again once: $(jq -r '[.[].name] | join(", ")' <<<"$failed").
+<!-- factory-checks-rerun: $sha -->" >/dev/null 2>&1 || true
+  sleep "${CHECKS_RERUN_SETTLE:-20}"
+  checks_wait || true
+}
+
 # $1 = text. Prints the Cloudflare build UUID found in it, if any.
 checks_build_id() {
   grep -oiE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' <<<"$1" | head -n1 || true
