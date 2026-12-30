@@ -135,4 +135,61 @@ check "big logs: no argument-list error" 0 "$(grep -c 'Argument list too long' <
 check "big logs: tickets still come out" 3 "$(grep -c '^--- would create' <<<"$out" || true)"
 rm -rf "$big"
 
+# The whole path from findings to Linear tickets with a fake Linear (a fake curl): errors, signals and themes.
+# Each finding must become a ticket with its title, numbers and signature; the same finding in the next run must get
+# a comment on its open ticket, not a new ticket; a ticket that cannot be created must fail the run and name the finding.
+e2e=$(mktemp -d); mkdir "$e2e/bin"
+cat > "$e2e/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+body=""; while [ $# -gt 0 ]; do if [ "$1" = -d ]; then body=$2; fi; shift; done
+q=$(jq -r .query <<<"$body"); v=$(jq -c .variables <<<"$body")
+n=${FAKE_DIR}/created
+case "$q" in
+  *"projects(first"*) echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"X","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-triage","name":"Triage","type":"triage"}]},"labels":{"nodes":[{"id":"o-agent","name":"Agent","parent":{"name":"Origin"}},{"id":"l-logs","name":"source:logs","parent":null}]}}]}}]}}}' ;;
+  *"users(first"*) echo '{"data":{"users":{"nodes":[{"id":"u-koen"}]}}}' ;;
+  *"labels: { some"*) jq -c '{data: {issues: {nodes: .}}}' "${FAKE_DIR}/open.json" ;;
+  *"issues(first"*) echo '{"data":{"issues":{"nodes":[]}}}' ;;
+  *issueCreate*)
+    [ -z "$FAKE_CREATE_FAILS" ] || { echo '{"errors":[{"message":"nope"}]}'; exit 0; }
+    echo "$v" >> "$n"; c=$(wc -l < "$n")
+    echo "{\"data\":{\"issueCreate\":{\"issue\":{\"identifier\":\"KV-$c\",\"url\":\"https://linear.app/KV-$c\"}}}}" ;;
+  *commentCreate*) echo "$v" >> "${FAKE_DIR}/comments"; echo '{"data":{"commentCreate":{"success":true}}}' ;;
+  *) echo '{"data":{}}' ;;
+esac
+CURL
+chmod +x "$e2e/bin/curl"
+echo '{"result":{"events":{"events":[]}}}' > "$e2e/none.json"
+scout_e2e() { # $1 = file with the response of the error logs; the rest are env settings
+  local resp=$1; shift
+  env PATH="$e2e/bin:$PATH" FAKE_DIR="$e2e" LINEAR_API_KEY=x SCOUT_APPS="$here/fixtures/apps-signals.json" SCOUT_NO_LLM=1 SCOUT_MODE=daily \
+    SAMPLE_FILE="$resp" SAMPLE_EVENTS_FILE="$here/fixtures/events.json" "$@" bash "$here/scout.sh" 2>&1
+}
+sigs_in() { jq -r '.input.description | capture("Signature: `(?<s>logsig-[0-9a-f]+)`").s' "$e2e/created" | sort; }
+for kind in errors "signals and themes"; do
+  rm -f "$e2e/created" "$e2e/comments"; echo '[]' > "$e2e/open.json"
+  if [ "$kind" = errors ]; then resp="$here/fixtures/response.json"; else resp="$e2e/none.json"; fi
+  out=$(scout_e2e "$resp") || true
+  count=$(wc -l < "$e2e/created" 2>/dev/null || echo 0)
+  want=3
+  check "e2e $kind: tickets are created" "$want" "$count"
+  check "e2e $kind: every ticket has a title" 0 "$(jq -r '.input.title' "$e2e/created" | grep -c '^$' || true)"
+  check "e2e $kind: every ticket has a different signature" "$want" "$(sigs_in | uniq | wc -l)"
+  check "e2e $kind: no ticket is lost" 0 "$(grep -c 'Could not create' <<<"$out" || true)"
+  first_sigs=$(sigs_in)
+  # Second run: the created tickets are open now.
+  jq -sc 'to_entries | map({id: "u\(.key)", identifier: "KV-\(.key + 1)", description: .value.input.description})' "$e2e/created" > "$e2e/open.json"
+  cp "$e2e/created" "$e2e/created.1"; rm -f "$e2e/created"
+  scout_e2e "$resp" >/dev/null || true
+  check "e2e $kind: a repeated finding gets a comment" "$want" "$(wc -l < "$e2e/comments")"
+  check "e2e $kind: a repeated finding keeps its signature, so no duplicate of those" "" "$(comm -12 <(echo "$first_sigs") <(sigs_in 2>/dev/null || true))"
+done
+check "e2e: signals are in the tickets" 1 "$(jq -r '.input.title' "$e2e/created.1" | grep -c "Slow requests" || true)"
+check "e2e: a theme is a ticket" 1 "$(jq -r '.input.title' "$e2e/created.1" | grep -c 'Feature request' || true)"
+# A ticket that can't be created fails the run and names the finding.
+rm -f "$e2e/created"; echo '[]' > "$e2e/open.json"
+if out=$(scout_e2e "$here/fixtures/response.json" FAKE_CREATE_FAILS=1); then rc=0; else rc=$?; fi
+check "e2e: a finding that can't be filed fails the run" 1 "$rc"
+check "e2e: the failure names the finding" 1 "$(grep -c 'Could not create a ticket for \[logs\] .\+' <<<"$out" | awk '{print ($1 > 0)}')"
+rm -rf "$e2e"
+
 exit $fail
