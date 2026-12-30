@@ -16,7 +16,7 @@ Context files in .factory-review/ (read them all):
   one or two short sentences on how the conflicts were resolved and whether anything changed in what Koen is asked to
   decide. If the PR was escalated before, the factory keeps the escalation whatever you decide.
 - deps-gate.json (if present): the factory's own check of the dependency auto-merge rule for this PR. When "applies" and
-  "eligible" are both true, the PR is a patch-only or security dependency update and the dependency rule below does not
+  "eligible" are both true, the PR is a patch or minor (or security) dependency update and the dependency rule below does not
   apply: judge it like any PR (read the changelogs if you can, check the checks), and approve when nothing is wrong.
   The factory decides eligibility in code and escalates anything that is not eligible, so never override it.
 - no-follow-ups (if present): this PR is itself a follow-up, so leave follow_ups empty

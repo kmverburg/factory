@@ -3,8 +3,10 @@
 # {applies, security, eligible, failed: [{condition, text}], notes: [text]}. Plain code, so the reviewer prompt can't be
 # talked out of it. Needs git history of the base branch, .factory-review/{pr.json,diff.patch,ticket-info.json} and
 # DEPS_GATE_CHECKS (a file with the PR's checks as JSON from checks_list). Never fails the run: on any error it says "not eligible".
-# Eligible: only package.json / package-lock.json change, every version change is a patch (security fixes: patch or minor),
-# no major jump, no package added or removed, and all other checks pass. The reviewer's own verdict is the last condition (publish.sh).
+# Eligible: only package.json / package-lock.json change, every version change of a package in package.json is a patch or minor
+# (a minor bump of a 0.x package only for security fixes), no major jump, no dependency added or removed in package.json, no new
+# install script or package from outside the npm registry anywhere in the lockfile, and all other checks pass. Packages below
+# the ones in package.json are not judged by version (KV-171). The reviewer's own verdict is the last condition (publish.sh).
 set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/workflows.sh"
@@ -26,7 +28,7 @@ other=$(grep -vE '(^|/)package(-lock)?\.json$' <<<"$files" | head -n 5 | tr '\n'
 [ -z "$files" ] && add files "No changed files found."
 [ -z "$other" ] || add files "Changes files other than package.json and package-lock.json: ${other% }."
 
-changes='[]'; problems='[]'
+changes='[]'; problems='[]'; lock_changed=false
 if [ -z "$mb" ]; then problems='["the base branch could not be compared"]'
 else
   while IFS= read -r dir; do
@@ -40,9 +42,10 @@ else
       -f "$here/deps-gate.jq" 2>/dev/null) || res='{"changes":[],"problems":["a dependency file could not be read"]}'
     changes=$(jq -c --argjson r "$res" '. + $r.changes' <<<"$changes")
     problems=$(jq -c --argjson r "$res" '. + $r.problems' <<<"$problems")
+    [ "$(jq -r '.lock_changed // false' <<<"$res")" != true ] || lock_changed=true
   done < <(grep -E '(^|/)package(-lock)?\.json$' <<<"$files" | sed -E 's#package(-lock)?\.json$##; s#^$#.#' | sort -u)
 fi
-[ "$(jq length <<<"$changes")" != "0" ] || [ "$(jq length <<<"$problems")" != "0" ] || problems='["no dependency version change could be read"]'
+[ "$(jq length <<<"$changes")" != "0" ] || [ "$(jq length <<<"$problems")" != "0" ] || [ "$lock_changed" = true ] || problems='["no dependency version change could be read"]'
 list() { jq -r --arg k "$1" '[.[] | select(.kind == $k) | "\(.name) \(.from) → \(.to)"] | unique | .[:5] | join(", ")' <<<"$changes"; }
 n() { jq --arg k "$1" '[.[] | select(.kind == $k)] | length' <<<"$changes"; }
 notes='[]'
@@ -52,9 +55,9 @@ if [ "$(n major)" != "0" ]; then
     notes=$(jq -c '. + ["A security fix that needs a major bump always goes to Koen."]' <<<"$notes")
   else add major "Jumps a major version: $(list major)."; fi
 fi
-[ "$(n unknown)" = "0" ] || add version "A version could not be read as plain x.y.z, so it is not treated as a patch: $(list unknown)."
-if [ "$security" != true ] && [ "$(n minor)" != "0" ]; then add version "Contains a minor bump (only patch bumps and security fixes merge automatically): $(list minor)."; fi
-[ "$(jq length <<<"$problems")" = "0" ] || add version "Not a plain version bump: $(jq -r 'unique | join("; ")' <<<"$problems")."
+[ "$(n unknown)" = "0" ] || add version "A version could not be read as x.y.z (or ^x.y.z, ~x.y.z), so it is not treated as a patch or minor bump: $(list unknown)."
+if [ "$security" != true ] && [ "$(n zero-minor)" != "0" ]; then add version "Contains a minor bump of a 0.x package, which can break (only patch bumps merge automatically for those): $(list zero-minor)."; fi
+[ "$(jq length <<<"$problems")" = "0" ] || add version "Not only a dependency version bump: $(jq -r 'unique | join("; ")' <<<"$problems")."
 
 # All other checks (the Cloudflare preview build included) must have passed.
 if [ -f "${DEPS_GATE_CHECKS:-}" ] && bad=$(jq -r '[.[] | select(.bucket != "pass" and .bucket != "skipping") | "\(.name) (\(.bucket))"] | join(", ")' "$DEPS_GATE_CHECKS" 2>/dev/null); then
