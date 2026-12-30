@@ -29,6 +29,8 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
 case "$*" in
+  *"/commits/main --jq .commit.committer.date"*) printf '%s\n' "${MAIN_DATE-2025-12-01T00:00:00Z}" ;;
+  "pr view"*) printf '%s\n' "${PR_STATE-MERGED}" ;;
   *"/actions/runs?per_page=30"*) printf '%s' "${WARN_RUNS-}" ;;
   *"/actions/runs/"*"/jobs?"*) printf '{"jobs":[{"id":88,"name":"deploy-job"}]}' ;;
   *"/check-runs/88/annotations?"*) printf '%s' "${WARN_ANN-[]}" ;;
@@ -79,7 +81,7 @@ case "$url" in
       *viewer*) echo '{"data":{"viewer":{"id":"u"}}}' ;;
       *"projects(first"*)
         HL=',{"id":"l-health","name":"factory:health","parent":null}'; [ -z "$NO_HEALTH_LABEL" ] || HL=""
-        echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-todo","name":"Todo","type":"unstarted"}]},"labels":{"nodes":[{"id":"o-agent","name":"Agent","parent":{"name":"Origin"}}'"$HL"']}}]}}]}}}' ;;
+        echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-todo","name":"Todo","type":"unstarted"},{"id":"s-done","name":"Done","type":"completed"}]},"labels":{"nodes":[{"id":"o-agent","name":"Agent","parent":{"name":"Origin"}}'"$HL"']}}]}}]}}}' ;;
       *issueLabelCreate*) echo '{"data":{"issueLabelCreate":{"issueLabel":{"id":"l-new"}}}}' ;;
       *"issues(first: 1"*) echo '{"data":{"issues":{"nodes":[{"id":"i1"}]}}}' ;;
       *"issues(first: 250"*) echo "${OPEN_ISSUES:-$EMPTY}" ;;
@@ -209,7 +211,11 @@ check "warnings: ##[warning] log lines are found" 2 "$(count 'Node.js 20 is depr
 check "warnings: DeprecationWarning is found" 2 "$(count 'DeprecationWarning: Buffer' "$tmp/out.txt")"
 check "warnings: an ordinary log line is not" 0 "$(count 'normal line' "$tmp/out.txt")"
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2025-12-30T08:00:00Z) run --dry-run
-check "warnings: runs older than 24 hours are ignored" 2 "$(count '^ok    warnings-' "$tmp/out.txt")"
+check "warnings: runs older than 24 hours are ignored (nothing to look at: unknown)" 2 "$(count '^unknown warnings-' "$tmp/out.txt")"
+WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) MAIN_DATE=2026-01-02T09:00:00Z run --dry-run
+check "warnings: runs older than the latest merge to main are ignored" 2 "$(count '^unknown warnings-' "$tmp/out.txt")"
+WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) MAIN_DATE=2026-01-02T07:00:00Z run --dry-run
+check "warnings: runs after the latest merge are looked at" 2 "$(count 'FAIL  warnings-' "$tmp/out.txt")"
 WARN_ANN=$(wa "$NODE20") WARN_RUNS=$(wr Deploy 2026-01-02T08:00:00Z) run
 check "warnings: a warning becomes a ticket per repo" 2 "$(mutations issueCreate)"
 check "warnings: the ticket carries the marker" 1 "$(fcount 'Health check: `warnings-backpack`' | sed 's/^[0-9]*$/1/')"
@@ -242,11 +248,48 @@ check "repeat: only the repo without a ticket gets a new one" 1 "$(mutations iss
 check "repeat: updates the existing ticket" 1 "$(count 'issueUpdate' "$CURL_LOG")"
 
 OPEN_ISSUES=$OPEN run
+check "resolved: closes the ticket (Done)" 1 "$(fcount '"s": "s-done"')"
 check "resolved: comments once on the ticket" 1 "$(count 'commentCreate' "$CURL_LOG")"
 check "resolved: marks the ticket resolved" 1 "$(count 'Health status: resolved (checked 2026-01-02)' "$CURL_LOG")"
 RESOLVED='{"data":{"issues":{"nodes":[{"id":"u9","identifier":"KV-50","labels":{"nodes":[{"name":"factory:health"}]},"description":"Health check: `github-backpack`\nHealth status: resolved (checked 2026-01-01)"}]}}}'
 OPEN_ISSUES=$RESOLVED run
-check "resolved: no second comment the next day" 0 "$(count 'commentCreate' "$CURL_LOG")"
+check "resolved: a ticket that is still open is closed too" 1 "$(fcount '"s": "s-done"')"
+
+# KV-170: one ticket per problem, closed when solved.
+ticket() { # $1 = state type, $2 = completedAt or "", $3 = project, $4 = attachment url or ""
+  jq -nc --arg t "$1" --arg c "$2" --arg p "$3" --arg a "$4" '{data:{issues:{nodes:[{id:"u9",identifier:"KV-50",completedAt:(if $c == "" then null else $c end),state:{name:"x",type:$t},project:{name:$p},labels:{nodes:[{name:"factory:health"}]},attachments:{nodes:(if $a == "" then [] else [{url:$a}] end)},description:"Health check: `github-backpack`\nHealth status: failing (checked 2026-01-01)"}]}}}'
+}
+MOVED=$(ticket started "" Backpack "")
+OPEN_ISSUES=$MOVED AUTO_MERGE=false run
+check "moved: a ticket in another project is found (no new ticket for that problem)" 1 "$(mutations issueCreate)"
+OPEN_ISSUES=$MOVED run
+check "moved: closed when the check passes" 1 "$(fcount '"s": "s-done"')"
+check "moved: one short comment" 1 "$(count 'commentCreate' "$CURL_LOG")"
+PRT=$(ticket started "" Backpack "https://github.com/o/backpack/pull/9")
+PR_STATE=OPEN OPEN_ISSUES=$PRT run
+check "open PR: the ticket is not closed" 0 "$(fcount '"s": "s-done"')"
+check "open PR: no comment either" 0 "$(count 'commentCreate' "$CURL_LOG")"
+PR_STATE=MERGED OPEN_ISSUES=$PRT run
+check "merged PR: the ticket is closed" 1 "$(fcount '"s": "s-done"')"
+PR_STATE=OPEN OPEN_ISSUES=$PRT AUTO_MERGE=false run
+check "open PR: a failing check still updates the ticket" 1 "$(mutations issueCreate)"
+# No runs: unknown, changes nothing (the ticket stays open, no comment, no new ticket).
+UNK=$(ticket started "" Backpack "")
+OPEN_ISSUES=$(jq -c '.data.issues.nodes[0].description |= sub("github-backpack"; "warnings-backpack")' <<<"$UNK") WARN_RUNS=$(wr Deploy 2025-12-30T08:00:00Z) run
+check "unknown: no state change and no comment for a check with nothing to look at" 0 "$(fcount '"s": "s-done"')"
+check "unknown: no comment" 0 "$(count 'commentCreate' "$CURL_LOG")"
+check "unknown: no new ticket" 0 "$(mutations issueCreate)"
+# Closed in the last 14 days: reopened instead of a new ticket; older: a new ticket.
+CLOSED=$(ticket completed 2025-12-28T10:00:00Z Backpack "")
+OPEN_ISSUES=$CLOSED AUTO_MERGE=false run
+check "reopen: failing again within 14 days reopens the ticket" 1 "$(fcount '"s": "s-todo"')"
+check "reopen: no new ticket for that problem" 1 "$(mutations issueCreate)"
+check "reopen: says so in a comment" 1 "$(count 'commentCreate' "$CURL_LOG")"
+OLD=$(ticket completed 2025-12-01T10:00:00Z Backpack "")
+OPEN_ISSUES=$OLD AUTO_MERGE=false run
+check "reopen: closed more than 14 days ago gets a new ticket" 2 "$(mutations issueCreate)"
+OPEN_ISSUES=$CLOSED run
+check "closed: a passing check leaves a closed ticket alone" 0 "$(mutations 'commentCreate\|issueUpdate')"
 
 check "repeat: a labelled ticket is not labelled again" 0 "$(count 'issueAddLabel' "$CURL_LOG")"
 
