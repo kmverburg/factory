@@ -119,9 +119,13 @@ title_for() { jq -r '.title // ("[logs] " + (.message | gsub("[`\\s]+"; " ") | .
 events_for() {
   local raw n
   if [ -n "$SAMPLE_FILE" ]; then
+    [ -z "$SAMPLE_EVENTS_FAIL" ] || return 1  # test hook: every events query fails
     if [ -n "$SAMPLE_EVENTS_FILE" ]; then cat "$SAMPLE_EVENTS_FILE"; else echo '[]'; fi
     return 0
   fi
+  # Spaced out so a normal weekly run stays under Cloudflare's rate limit; fetch.sh retries a 429 on top of this.
+  [ -s "$tmp/queries" ] && sleep "${SCOUT_QUERY_GAP:-1}"
+  echo x >> "$tmp/queries"
   raw=$(SCOUT_WINDOW_HOURS=$3 bash "$here/fetch.sh" "$1" "$2") || return 1
   n=$(jq '(.result.events.events // .events.events // .events // []) | length' <<<"$raw" 2>/dev/null || echo 0)
   [ "$n" -lt 2000 ] || echo "::warning::A query for $1 hit the 2000-event limit, so its numbers cover only part of the window" >&2
@@ -136,7 +140,7 @@ collect_metrics() {
   : > "$tmp/rows"
   while IFS= read -r s; do
     if ! events_for "$worker" "$(jq -c '.filters // []' <<<"$s")" "$WINDOW_HOURS" > "$tmp/events.json"; then
-      echo "::warning::Could not read '$(jq -r .name <<<"$s")' for $worker" >&2; FAILED=1; continue
+      echo "::warning::Could not read '$(jq -r .name <<<"$s")' for $worker" >&2; echo "$(jq -r .name <<<"$s")" >> "$tmp/missing"; FAILED=1; continue
     fi
     jq -n -L "$here" --argjson signal "$s" --slurpfile events "$tmp/events.json" -f "$here/metrics.jq" >> "$tmp/rows"
   done < <(jq -c --argjson app "$1" '. + ($app.signals // []) | .[]' "$here/signals.json")
@@ -148,7 +152,7 @@ collect_themes() {
   local worker t texts out themes items="[]"
   worker=$(jq -r .worker <<<"$1")
   while IFS= read -r t; do
-    events_for "$worker" "$(jq -c '.filters // []' <<<"$t")" "$WINDOW_HOURS" > "$tmp/events.json" || { echo "::warning::Could not read themes for $worker" >&2; FAILED=1; continue; }
+    events_for "$worker" "$(jq -c '.filters // []' <<<"$t")" "$WINDOW_HOURS" > "$tmp/events.json" || { echo "::warning::Could not read themes for $worker" >&2; echo "$(jq -r .name <<<"$t") (request themes)" >> "$tmp/missing"; FAILED=1; continue; }
     texts=$(jq -n -L "$here" --argjson theme "$t" --slurpfile events "$tmp/events.json" -f "$here/texts.jq")  # small: a theme and the file of events
     [ "$(jq length <<<"$texts")" -ge "$(jq -r '.min_count // 3' <<<"$t")" ] || continue
     themes='[{"theme": "unsorted requests", "indices": '$(jq -c '[range(0; length)]' <<<"$texts")'}]'
@@ -205,11 +209,12 @@ report_body() {
       + [.quiet[] | "- \(.id): \(.why)"] | if length == 0 then ["- Nothing changed by 25% or more, or there is no previous week to compare with."] else . end | join("\n")' <<<"$summary")
     ai=$(printf "### What changed\n%s\n" "$changes")
   fi
-  jq -nr --arg app "$1" --arg ai "$ai" --arg shipped "$3" --argjson r "$2" --arg date "$TODAY" '
+  jq -nr --arg app "$1" --arg ai "$ai" --arg shipped "$3" --argjson r "$2" --arg date "$TODAY" --argjson missing "$(jq -Rsc 'split("\n") | map(select(. != ""))' "$tmp/missing" 2>/dev/null || echo '[]')" '  # small: a few signal names
     "## Weekly health report: \($app), week to \($date)\n\n" + $shipped + "\n\n"
     + "Counted by the log scout from Workers Logs over the last 7 days. Request groups with numbers in the path are merged.\n\n"
     + "### Main numbers\n" + $r.table + "\n\n"
     + (if ($r.summary.breaches | length) > 0 then "### Over a threshold or worse than last week\n" + ([$r.summary.breaches[] | "- \(.id): \(.value) (\(.reasons | join("; ")))"] | join("\n")) + "\n\n" else "" end)
+    + (if ($missing | length) > 0 then "### Numbers missing from this report\nWorkers Logs could not be read for these (rate limit or an error), so they are not counted this week:\n" + ([$missing[] | "- \(.)"] | join("\n")) + "\n\n" else "" end)
     + (if ($r.summary.no_data | length) > 0 then "### No events seen yet\n" + ([$r.summary.no_data[] | "- \(.)"] | join("\n")) + "\n\n" else "" end)
     + $ai + "\n\n"
     + "+++ Scout data (used for next week'"'"'s comparison)\n```scout-state\n" + ({date: $date, rows: $r.snapshot} | tojson) + "\n```\n+++"'
@@ -221,6 +226,7 @@ scan_app() {
   app_json=$1
   app=$(jq -r .project <<<"$1"); repo=$(jq -r .repo <<<"$1"); worker=$(jq -r .worker <<<"$1")
   echo "== $app ($worker), $MODE run ($WINDOW_LABEL)"
+  : > "$tmp/missing"; : > "$tmp/queries"
 
   # Errors (always the last 24 hours)
   if [ -n "$SAMPLE_FILE" ]; then raw=$(<"$SAMPLE_FILE")
@@ -256,6 +262,7 @@ scan_app() {
   printf '%s' "$findings" > "$tmp/findings.json"
   report=$(jq -n -L "$here" --slurpfile metrics "$tmp/metrics.json" --slurpfile prev "$tmp/prev.json" --slurpfile findings "$tmp/findings.json" --arg date "$TODAY" -f "$here/report.jq")
   [ "$MODE" = weekly ] && shipped=$(shipped_section "$app" "$repo")
+  echo "$(wc -l < "$tmp/queries" 2>/dev/null || echo 0) Workers Logs queries for $app (plus the error query), $(wc -l < "$tmp/missing") number(s) missing"
   echo "$(jq length <<<"$metrics") number(s) counted, $(jq length <<<"$findings") signal(s) to act on, $(jq length <<<"$themes") request theme(s)"
 
   # Errors first, then signals by how far over they are, then themes.

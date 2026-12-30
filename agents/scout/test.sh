@@ -191,5 +191,46 @@ if out=$(scout_e2e "$here/fixtures/response.json" FAKE_CREATE_FAILS=1); then rc=
 check "e2e: a finding that can't be filed fails the run" 1 "$rc"
 check "e2e: the failure names the finding" 1 "$(grep -c 'Could not create a ticket for \[logs\] .\+' <<<"$out" | awk '{print ($1 > 0)}')"
 rm -rf "$e2e"
+# Cloudflare's rate limit: fetch.sh retries a 429/5xx with a growing pause; a 429 that never ends fails; the report names what is missing.
+rl=$(mktemp -d); mkdir "$rl/bin"
+cat > "$rl/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+# Answers HTTP 429 (Retry-After 7 on the first) for the first $FAKE_429 calls, then 200.
+out=""; hdr=""; while [ $# -gt 0 ]; do case "$1" in -o) out=$2;; -D) hdr=$2;; esac; shift; done
+n=$(( $(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/calls"
+if [ "$n" -le "${FAKE_429:-0}" ]; then
+  { echo "HTTP/2 429"; [ "$n" -ne 1 ] || printf 'Retry-After: 7\r\n'; } > "$hdr"; echo '{"errors":[{"message":"rate limited"}]}' > "$out"; printf 429
+else echo '{"result":{"events":{"events":[]}}}' > "$out"; : > "$hdr"; printf 200; fi
+CURL
+printf '#!/usr/bin/env bash\necho "$1" >> "$FAKE_DIR/sleeps"\n' > "$rl/bin/sleep"
+chmod +x "$rl/bin/curl" "$rl/bin/sleep"
+rl_fetch() { rm -f "$rl/calls" "$rl/sleeps"; env PATH="$rl/bin:$PATH" FAKE_DIR="$rl" CLOUDFLARE_ACCOUNT_ID=a CLOUDFLARE_OBSERVABILITY_TOKEN=t "$@" bash "$here/fetch.sh" w 2>"$rl/err"; }
+if out=$(rl_fetch FAKE_429=2); then rc=0; else rc=$?; fi
+check "429 that recovers: succeeds" 0 "$rc"
+check "429 that recovers: returns the events" 1 "$(grep -c '"events"' <<<"$out" || true)"
+check "429 that recovers: three calls" 3 "$(cat "$rl/calls")"
+check "429 that recovers: Retry-After first, then a doubled pause" "7 10" "$(paste -sd' ' "$rl/sleeps")"
+if out=$(rl_fetch FAKE_429=99 FETCH_MAX_ATTEMPTS=3); then rc=0; else rc=$?; fi
+check "429 that never ends: fails" 1 "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+check "429 that never ends: stops at the maximum" 3 "$(cat "$rl/calls")"
+check "429 that never ends: says why" 1 "$(grep -c 'HTTP 429 after 3 tries' "$rl/err" || true)"
+printf '#!/usr/bin/env bash\nout=""; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done; echo nope > "$out"; printf 403\n' > "$rl/bin/curl"
+if rl_fetch >/dev/null; then rc=0; else rc=$?; fi
+check "a 403 is not retried" 1 "$([ "$rc" -ne 0 ] && [ ! -e "$rl/sleeps" ] && echo 1 || echo 0)"
+# Whole scout: every signal query fails, the weekly report lists what is missing and the query count is printed.
+cp "$rl/bin/curl" "$rl/bin/curl403"
+cat > "$rl/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+out=""; while [ $# -gt 0 ]; do [ "$1" != -o ] || out=$2; shift; done
+echo '{}' > "$out"; printf 429
+CURL
+out=$(env -u LINEAR_API_KEY PATH="$rl/bin:$PATH" FAKE_DIR="$rl" CLOUDFLARE_ACCOUNT_ID=a CLOUDFLARE_OBSERVABILITY_TOKEN=t FETCH_MAX_ATTEMPTS=2 SCOUT_QUERY_GAP=0 \
+  SCOUT_APPS="$here/fixtures/apps-signals.json" SCOUT_NO_LLM=1 bash "$here/scout.sh" --dry-run 2>&1) || true
+check "rate limited: the error query fails, so the app says so" 1 "$(grep -c 'Could not read logs' <<<"$out" || true)"
+out=$(env -u LINEAR_API_KEY SCOUT_APPS="$here/fixtures/apps-signals.json" SCOUT_NO_LLM=1 SAMPLE_FILE="$here/fixtures/response.json" SAMPLE_EVENTS_FAIL=1 bash "$here/scout.sh" --dry-run 2>&1) || true
+check "missing numbers: the report has a section" 1 "$(grep -c '^### Numbers missing from this report' <<<"$out" || true)"
+check "missing numbers: it names a signal" 1 "$(sed -n '/^### Numbers missing/,/^$/p' <<<"$out" | grep -c '^- ' | awk '{print ($1 > 0)}')"
+check "missing numbers: the query count is printed" 1 "$(grep -c 'Workers Logs queries for' <<<"$out" || true)"
+rm -rf "$rl"
 
 exit $fail
