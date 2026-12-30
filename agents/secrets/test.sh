@@ -21,7 +21,22 @@ m() { printf '%s\n' "$1" | python3 -I "$here/match.py" | jq -r '"\(.type)/\(.how
 check "format: GitHub token" "GitHub token/format" "$(m "token: $GH_LEAK")"
 check "format: Linear key" "Linear API key/format" "$(m "$LIN_LEAK")"
 check "format: Claude token" "Claude token/format" "$(m "x $CL_LEAK x")"
-check "format: private key" "Private key/format" "$(m "$KEY_LEAK")"
+# Private keys: only with key data after the header. The key data is random and built at run time.
+B1=$(rnd 64); B2=$(rnd 64); END_LINE="-----END ""RSA PRIVATE KEY-----"
+pk() { m "$1" | sed 's/^Private key\/format$/KEY/'; }
+check "private key: header + data on the next lines" "KEY" "$(pk "$(printf '%s\n%s\n%s\n%s' "$KEY_LEAK" "$B1" "$B2" "$END_LINE")")"
+check "private key: data on the same line" "KEY" "$(pk "$KEY_LEAK$B1$END_LINE")"
+check "private key: written-out \\n" "KEY" "$(pk "{\"k\":\"$KEY_LEAK\\n$B1\\n$B2\\n$END_LINE\\n\"}")"
+check "private key: timestamp before each line" "KEY" "$(pk "$(printf '2026-01-01T10:00:00.1234567Z %s\n2026-01-01T10:00:00.1234568Z %s\n2026-01-01T10:00:00.1234569Z %s' "$KEY_LEAK" "$B1" "$B2")")"
+check "private key: diff lines with +" "KEY" "$(pk "$(printf '+%s\n+%s\n+%s' "$KEY_LEAK" "$B1" "$END_LINE")")"
+check "private key: header alone is not reported" "" "$(m "$KEY_LEAK")"
+check "private key: header in code (quote, comma) is not reported" "" "$(m "re.compile(r\"$KEY_LEAK\")),")"
+check "private key: header then end line is not reported" "" "$(m "$(printf '%s\n%s' "$KEY_LEAK" "$END_LINE")")"
+check "private key: header + placeholder is not reported" "" "$(m "$(printf '%s\n%s\n%s' "$KEY_LEAK" "<your private key here>" "$END_LINE")")"
+check "private key: header + xxxx placeholder is not reported" "" "$(m "$(printf '%s\n%s\n%s' "$KEY_LEAK" "$(printf 'x%.0s' {1..64})" "$END_LINE")")"
+check "private key: same key with and without timestamps has the same id" 1 "$(
+  { printf '%s\n%s\n' "$KEY_LEAK" "$B1" | python3 -I "$here/match.py"; printf '2026-01-01T10:00:00.1Z %s\n2026-01-01T10:00:00.2Z %s\n' "$KEY_LEAK" "$B1" | python3 -I "$here/match.py"; } | jq -r .id | sort -u | wc -l | tr -d ' ')"
+check "private key: output never contains the key data" 0 "$(printf '%s\n%s\n' "$KEY_LEAK" "$B1" | python3 -I "$here/match.py" | grep -cF "$B1" || true)"
 # A day of logs is megabytes: it is read from stdin, never passed as an argument. 8 MB of log lines with one leak at the end.
 big=$({ head -c 8000000 /dev/zero | tr '\0' 'a' | fold -w 100; echo "token: $GH_LEAK"; } | python3 -I "$here/match.py" 2>&1 | jq -r '"\(.type)/\(.how)"' | paste -sd, -)
 check "big log: a leak at the end of 8 MB is found" "GitHub token/format" "$big"
@@ -114,6 +129,17 @@ OPEN="{\"data\":{\"issues\":{\"nodes\":[{\"id\":\"i1\",\"identifier\":\"KV-70\",
 OPEN_ISSUES=$OPEN run
 check "dedup: one of the four is a repeat (comment, no new ticket)" 3 "$(count 'issueCreate' "$CURL_LOG")"
 check "dedup: it gets a comment instead" 1 "$(count 'commentCreate' "$CURL_LOG")"
+
+# The same private key in two commits (a branch and its merge) is one ticket; a header alone is none.
+KEY_BODY=$(printf '%s\n%s\n%s' "$KEY_LEAK" "$(rnd 64)" "-----END ""RSA PRIVATE KEY-----")
+cat >> "$tmp/bin/gh" <<'GH2'
+GH2
+sed -i 's|^  \*"/commits/c1"\*"diff"\*)|  *"/commits/c2"*"diff"*\|*"/commits/c3"*"diff"*) echo "+++ b/x"; printf "%s\\n" "$KEY_COMMIT" \| sed "s/^/+/" ;;\n  *"/commits/c2"*\|*"/commits/c3"*) echo message ;;\n  *"/commits/c1"*"diff"*)|; s|^  \*"/commits?"\*) echo c1 ;;|  *"/commits?"*) printf "%s\\n" $COMMITS ;;|' "$tmp/bin/gh"
+NO_LOG_LEAK=1 BUILD_LEAK=nothing COMMIT_LEAK=nothing COMMITS="c2 c3" KEY_COMMIT="$KEY_BODY" run
+check "key in two commits (and two repos): one ticket" 1 "$(count 'issueCreate' "$CURL_LOG")"
+check "key in two commits: never prints key data" 0 "$(grep -cF "$(sed -n 2p <<<"$KEY_BODY")" "$tmp/out.txt" "$CURL_LOG" | awk -F: '{s+=$2} END {print s+0}')"
+NO_LOG_LEAK=1 BUILD_LEAK=nothing COMMIT_LEAK=nothing COMMITS="c2" KEY_COMMIT="$KEY_LEAK" run
+check "header alone in a commit: no ticket" 0 "$(count 'Secret leak' "$CURL_LOG")"
 
 PATCH_FAILS=1 run
 check "scanning off: a manual ticket for Koen when the app may not switch it on" 1 "$(count 'Turn on GitHub secret scanning' "$CURL_LOG" | sed 's/^[0-9]*$/1/')"
