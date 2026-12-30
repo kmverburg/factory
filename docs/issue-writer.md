@@ -23,7 +23,7 @@ footer                    (for example the signature, or Koen's original words)
 | **Labels** | **Origin** (Agent by default, Human for Koen's notes), `factory:manual` for manual work, **Delivery** only when known (`Human involved` or `Autonomous`), plus extra labels (`source:logs`, `factory:follow-up`, …), created when missing. |
 | **Assignee** | Koen (`FACTORY_OWNER_EMAIL`, default `linear@kmverburg.nl`) for manual work, nobody for agent work. |
 | **Priority** | `priority` (Linear: 1 urgent, 2 high, 3 medium, 4 low) is optional; unset means no priority. |
-| **Status** | `triage` (Todo when the team has no triage), `todo`, `needs human` or `blocked`. `blocked` needs at least one `blocked_by` ticket and gets a *blocked by* relation for each; without one it becomes Todo with a warning. It never uses Agent Ready: Koen moves tickets there. |
+| **Status** | `triage` (Todo when the team has no triage), `todo`, `needs human` or `blocked`. `blocked` needs at least one `blocked_by` ticket and gets a *blocked by* relation for each; without one it becomes Todo with a warning. It never uses Agent Ready: callers that start their own tickets (the dependency and health checks) move them there after creation. |
 | **Relations** | `blocked_by` (those block the new ticket), `blocks` (the new ticket blocks those, which move to Blocked), `related`. |
 | **Deduplication** | `dedup: true` matches an open ticket in the same project with the same title; `dedup_marker` matches text in the description (a signature). A match gets a comment instead of a new ticket. If the open tickets can't be listed, nothing is created. |
 
@@ -36,6 +36,7 @@ footer                    (for example the signature, or Koen's original words)
 - Manual tickets from the builder and the reviewer (below).
 - Rough notes from Koen (below).
 
+- The health check (`agents/health/health.sh`): Origin › Agent, `factory:health`. Problems the builder can fix are created in Todo and moved to Agent Ready by the check; problems only Koen can fix use `"state": "needs human"` with `"assign_owner": true` and numbered `steps`.
 - The dependency check (`agents/deps/deps.sh`): update tickets, Origin › Agent, `factory:dependencies`, priority for security fixes; Agent Ready is set by the check itself after creation.
 - The deploy watch (`agents/watch/watch.sh`): "Revert: …" tickets, Needs Human, Delivery › Human involved, related to the original, deduplicated by commit.
 

@@ -15,6 +15,7 @@
 #     "priority": 2,                    optional Linear priority (1 urgent, 2 high, 3 medium, 4 low)
 #     "manual": true,                   label factory:manual, assigned to Koen (FACTORY_OWNER_EMAIL)
 #     "delivery": "Human involved" | "Autonomous",   only when known
+#     "assign_owner": true,             optional; assign Koen (manual tickets always are)
 #     "state": "triage" (Todo if the team has no triage) | "todo" | "blocked" | "needs human",
 #     "blocked_by": ["KV-1"],           those tickets block the new one (state blocked needs at least one)
 #     "blocks": ["KV-2"],               the new ticket blocks those, which move to Blocked unless "block_state": false
@@ -82,6 +83,11 @@ issue_relate() {
 }
 
 # $1 = spec, $2 = ctx (optional)
+# Prints the id of Koen's Linear user (FACTORY_OWNER_EMAIL), or nothing.
+issue_owner_id() {
+  linear_gql 'query($e: String!) { users(first: 1, filter: { email: { eq: $e } }) { nodes { id } } }' \
+    "$(jq -n --arg e "$FACTORY_OWNER_EMAIL" '{e: $e}')" | jq -r '.data.users.nodes[0].id // empty'
+}
 issue_write() {
   local spec=$1 ctx=$2 project team_id project_id labels states state_want state_id title desc
   local label_ids=() lid name origin delivery assignee open dup dup_id dup_ident dup_url comment input created ident url other update uuid existing reason
@@ -161,10 +167,9 @@ issue_write() {
 
   # Assignee: Koen for manual work, nobody for agent work.
   assignee=""
-  if [ "$(jq -r '.manual // false' <<<"$spec")" = true ]; then
-    assignee=$(linear_gql 'query($e: String!) { users(first: 1, filter: { email: { eq: $e } }) { nodes { id } } }' \
-      "$(jq -n --arg e "$FACTORY_OWNER_EMAIL" '{e: $e}')" | jq -r '.data.users.nodes[0].id // empty') || assignee=""
-    [ -n "$assignee" ] || echo "::warning::Linear user '$FACTORY_OWNER_EMAIL' not found; the manual ticket is unassigned" >&2
+  if [ "$(jq -r '(.manual // false) or (.assign_owner // false)' <<<"$spec")" = true ]; then
+    assignee=$(issue_owner_id) || assignee=""
+    [ -n "$assignee" ] || echo "::warning::Linear user '$FACTORY_OWNER_EMAIL' not found; the ticket for Koen is unassigned" >&2
   fi
 
   desc=$(issue_format "$spec")
