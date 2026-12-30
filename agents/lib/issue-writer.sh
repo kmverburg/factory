@@ -190,7 +190,7 @@ issue_write() {
     return 0
   fi
   created=$(linear_create_issue "$input" 2>/dev/null) || created=""
-  if [ -z "$created" ]; then echo "::warning::Could not create ticket: $title" >&2; return 0; fi
+  if [ -z "$created" ]; then echo "::error::Could not create ticket: $title" >&2; return 1; fi
   ident=${created%% *}; url=${created#* }
 
   # Relations. Tickets that block the new one, tickets the new one blocks (they wait in Blocked), related tickets.
@@ -229,7 +229,7 @@ linear_create_follow_ups() {
     case "$out" in
       "created "*) read -r _ ident url <<<"$out"; echo "- [$ident]($url): $(jq -r .title <<<"$item")" ;;
       "duplicate "*) echo "::notice::Skipped duplicate follow-up: $(jq -r .title <<<"$item")" >&2 ;;
-      *) echo "::warning::Could not create follow-up: $(jq -r .title <<<"$item")" >&2 ;;
+      *) echo "::error::Could not create follow-up: $(jq -r .title <<<"$item")" >&2 ;;
     esac
   done < <(jq -c '.[]' "$2")
 }
@@ -255,7 +255,7 @@ linear_create_manual_tickets() {
       "created "*) read -r _ ident url <<<"$out"; echo "- [$ident]($url): $(jq -r .title <<<"$item")" ;;
       "duplicate "*) echo "::notice::Skipped duplicate manual ticket: $(jq -r .title <<<"$item")" >&2 ;;
       "refused "*) [ -z "$MANUAL_REFUSED_FILE" ] || echo "- $(jq -r .title <<<"$item"): ${out#refused }" >> "$MANUAL_REFUSED_FILE" ;;
-      *) echo "::warning::Could not create manual ticket: $(jq -r .title <<<"$item")" >&2 ;;
+      *) echo "::error::Could not create manual ticket: $(jq -r .title <<<"$item")" >&2 ;;
     esac
   done < <(jq -c '.[]' "$2")
 }

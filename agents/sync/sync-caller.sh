@@ -52,7 +52,7 @@ create_ticket() {
   out=$(issue_write "$spec" 2>/dev/null) || out=""
   case "$out" in
     "created "*) echo "${out#created }" ;;
-    *) echo "::warning::Could not create the Linear ticket for $repo" >&2 ;;
+    *) echo "::error::Could not create the Linear ticket for $repo" >&2; echo "$repo" >> "$summary.lost" ;;
   esac
 }
 
@@ -134,5 +134,7 @@ if [ -n "$trigger_id" ] && [ -s "$summary" ]; then
 
 $(cat "$summary")" || echo "::warning::Could not comment on $trigger_id"
 fi
-rm -f "$summary"
+# A ticket that could not be created is lost work: the run fails (the health check counts it as broken).
+if [ -s "$summary.lost" ]; then failed="$failed $(tr '\n' ' ' < "$summary.lost")(ticket)"; fi
+rm -f "$summary" "$summary.lost"
 if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi

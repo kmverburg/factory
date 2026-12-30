@@ -62,8 +62,9 @@ printf '#!/usr/bin/env bash\nexit 22\n' > "$tmp/bin/curl"
 : > "$tmp/gh.log"
 set +e
 out=$(PATH="$tmp/bin:$PATH" GH_LOG="$tmp/gh.log" LINEAR_API_KEY=k SAME="$tmp/same.yml" OLD="$tmp/old.yml" FACTORY_REPO=o/factory \
-  WRANGLER_CONFIG="$tmp/config.jsonc" bash "$here/sync-caller.sh" 2>&1)
+  WRANGLER_CONFIG="$tmp/config.jsonc" bash "$here/sync-caller.sh" 2>&1); rc=$?
 set -e
 check "Linear down: PR still opened" 1 "$(grep -c 'pr create -R o/c --head factory/sync-caller-workflow .*--title Update factory caller workflow' "$tmp/gh.log" || true)"
-check "Linear down: warning logged" 1 "$(grep -c '::warning::' <<<"$out" | awk '{ print ($1 > 0) }')"
+check "Linear down: the lost ticket is an error, not a warning" 1 "$(grep -c '::error::Could not create the Linear ticket' <<<"$out" | awk '{ print ($1 > 0) }')"
+check "Linear down: the run fails (lost work is broken, not a notice)" 1 "$rc"
 exit "$fail"

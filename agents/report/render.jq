@@ -10,5 +10,7 @@ def pc: if . == null then "–" else "\(.)%" end;
 + "- Failed runs: \($t.failed_runs) (week before: \($p.failed_runs))\n"
 + (if (.scheduled_failed // "") != "" then "- Scheduled runs failed this week: \(.scheduled_failed)\n" else "" end) + "\n"
 + .suggestions
++ (if (.notices // "") != "" then "\n\n" + .notices else "" end)
 + "\n\n" + (if (.link // "") != "" then "Details, trends and lists: [Foreman, Performance screen](\(.link))." else "Details, trends and lists are in Foreman's Performance screen." end)
 + " Counted from the ticket records in code (docs/insights.md)."
++ (if (.marker // "") != "" then "\n\n" + .marker else "" end)

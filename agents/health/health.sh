@@ -8,6 +8,9 @@
 # Env: GH_TOKEN (factory app token), FACTORY_REPO ("owner/repo"), LINEAR_API_KEY, RELAY_URL, HEALTH_CHECK_SECRET,
 #      FOREMAN_URL, FOREMAN_INGEST_SECRET, the secrets listed in checks.sh (CLAUDE_CODE_OAUTH_TOKEN, CLOUDFLARE_*, FACTORY_APP_*), APP_TOKEN_OUTCOME.
 # Optional: HEALTH_PROJECT (default "Factory"), WRANGLER_CONFIG, APPS_FILE, HEALTH_TODAY (YYYY-MM-DD), for tests.
+# Every result has a level (docs/health-check.md): "broken" results that fail are looked at a second time HEALTH_RETRY_DELAY seconds
+# (default 300) later in the same run and become a ticket only if they fail twice; "notice" results (workflow warnings) never become a
+# ticket here: the weekly factory report lists them (agents/report/).
 # Exits 1 only when the results could not be reported (Linear unreachable); failed checks themselves become tickets.
 set -eo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -30,7 +33,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 RESULTS="$TMP/results.jsonl"; : > "$RESULTS"
 
 # ---------- Run the checks ----------
-run_checks() {
+run_checks() { # $1 = "recheck": only the checks that can be broken (not the notices)
   check_secrets
   check_relay
   check_foreman_settings
@@ -44,7 +47,7 @@ run_checks() {
       check_access "$repo"
       check_access_settings "$repo"
       check_linear_links "$repo" "$project"
-      check_workflow_warnings "$repo"
+      [ "$1" = recheck ] || check_workflow_warnings "$repo"
     done < <(list_repos)
   else
     echo "No GitHub token: skipped the GitHub, Cloudflare and Linear link checks (the FACTORY_APP secrets check reports why)." >&2
@@ -53,9 +56,26 @@ run_checks() {
   if [ -n "$LINEAR_API_KEY" ]; then check_linear_queries; else echo "No LINEAR_API_KEY: skipped the Linear query checks." >&2; fi
 }
 
+# The second look at what is broken: a broken result that failed is checked again after a pause. It stays a failure only if it
+# fails again; a pass the second time means it was a blip: nothing is filed and an open ticket is left alone (unknown).
+second_look() {
+  local first=$RESULTS second="$TMP/second.jsonl" merged="$TMP/merged.jsonl"
+  jq -e 'select((.level // "broken") == "broken" and (.ok | not))' "$first" >/dev/null || return 0
+  echo "Broken: $(jq -r 'select((.level // "broken") == "broken" and (.ok | not)) | .id' "$first" | tr '\n' ' ')- checking again in ${HEALTH_RETRY_DELAY:-300} seconds."
+  sleep "${HEALTH_RETRY_DELAY:-300}"
+  : > "$second"; RESULTS=$second; run_checks recheck; RESULTS=$first
+  jq -c --slurpfile b "$second" '($b | map({key: .id, value: .}) | from_entries) as $s
+    | if (.level // "broken") == "broken" and (.ok | not) then
+        ($s[.id] // null) as $n
+        | if $n != null and ($n.ok | not) then $n
+          else {id, title, level, ok: true, unknown: true} end
+      else . end' "$first" > "$merged"
+  mv "$merged" "$first"
+}
+
 # ---------- Report ----------
 print_results() {
-  jq -r 'if .unknown then "unknown \(.id)" elif .ok then "ok    \(.id)" else "FAIL  \(.id): \(.title)\n\(.message)" end' "$RESULTS"
+  jq -r 'if .unknown then "unknown \(.id)" elif .ok then "ok    \(.id)" elif .level == "notice" then "NOTICE \(.id): \(.title)\n\(.message)" else "FAIL  \(.id): \(.title)\n\(.message)" end' "$RESULTS"
 }
 
 # $1 = result JSON. Prints the issue writer's spec for the ticket. The footer holds the marker the check finds the ticket by.
@@ -110,6 +130,8 @@ report() {
 
   while IFS= read -r res; do
     id=$(jq -r .id <<<"$res")
+    # A notice that is not fine never becomes a ticket (the weekly report lists it); a passing one still closes an old ticket.
+    if [ "$(jq -r 'if (.level // "broken") == "notice" and (.ok | not) then 1 else 0 end' <<<"$res")" = 1 ]; then echo "notice '$id': no ticket (listed in the weekly factory report)"; continue; fi
     # An open ticket with the marker, else the latest one closed in the last 14 days.
     existing=$(jq -c --arg m "Health check: \`$id\`" '[.[] | select(.description | contains($m)) | select((.state.type // "") | IN("completed", "canceled") | not)][0] // empty' <<<"$tickets")
     closed=""
@@ -160,6 +182,7 @@ report() {
 }
 
 run_checks
+second_look
 print_results
 failures=$(jq -s '[.[] | select(.ok | not)] | length' "$RESULTS")
 echo "$failures of $(jq -s length "$RESULTS") checks failed."

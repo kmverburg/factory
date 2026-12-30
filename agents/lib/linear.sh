@@ -149,6 +149,12 @@ linear_project_update_create() {
     "$(jq -n --arg p "$1" --arg b "$2" --arg h "$3" '{p: $p, b: $b, h: $h}')" \
     | jq -r '.data.projectUpdateCreate.projectUpdate.url // empty'
 }
+# $1 = project id. Prints the body of the project's latest update, or nothing.
+linear_last_project_update() {
+  linear_gql 'query($p: String!) { project(id: $p) { projectUpdates(first: 1) { nodes { body } } } }' \
+    "$(jq -n --arg p "$1" '{p: $p}')" \
+    | jq -r '.data.project.projectUpdates.nodes[0].body // empty'
+}
 # $1 = PNG file. Uploads it to Linear and prints the asset URL (usable as a markdown image), or nothing.
 # Warns instead of failing.
 linear_upload_image() {
