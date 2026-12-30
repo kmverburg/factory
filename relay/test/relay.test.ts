@@ -45,6 +45,7 @@ let blockerIssue: any;
 let pulls: any[];
 let recentComments: { body: string; createdAt: string }[];
 let pullsStatus: number;
+let waitingIssues: any[];
 
 function makeIssue(overrides: Record<string, unknown> = {}) {
   return {
@@ -78,6 +79,7 @@ beforeEach(() => {
   pulls = [];
   recentComments = [];
   pullsStatus = 200;
+  waitingIssues = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -87,6 +89,7 @@ beforeEach(() => {
     calls.push({ url, init, body });
     if (url === "https://api.linear.app/graphql") {
       if (body.query.includes("BlockedByThis")) return json({ data: { issue: blockerIssue } });
+      if (body.query.includes("WaitingForRelay")) return json({ data: { issues: { nodes: waitingIssues } } });
       if (body.query.includes("RoughNote")) return json({ data: { issue } });
       if (body.query.includes("query Recent")) return json({ data: { issue: { comments: { nodes: recentComments } } } });
       if (body.query.includes("query Issue")) return json({ data: { issue } });
@@ -680,6 +683,94 @@ describe("releasing blocked tickets", () => {
     await send(stateChange());
     expect(moves()).toEqual([]);
     expect(console.warn).toHaveBeenCalled();
+  });
+});
+
+describe("tickets that wait for the relay to know a new app", () => {
+  const MARKER = "<!-- factory-waiting-relay -->";
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+  const candidate = (opts: { project?: string; comments?: { body: string; createdAt: string }[] } = {}) => ({
+    id: "blocked-1",
+    identifier: "KOE-11",
+    state: { name: "Blocked" },
+    project: { name: opts.project ?? "Reader" },
+    comments: { nodes: opts.comments ?? [] },
+    labels: { nodes: [{ name: "Auto-start" }] },
+    team: { states: { nodes: STATES } },
+    inverseRelations: { nodes: [{ type: "blocks", issue: { identifier: "KOE-10", state: { type: "completed" } } }] },
+  });
+  const viaWebhook = (c: any) => {
+    blockerIssue = { identifier: "KOE-10", state: { type: "completed" }, relations: { nodes: [{ type: "blocks", relatedIssue: c }] } };
+    issue = makeIssue({ state: { id: "s-working", name: "Done" } });
+    return send(stateChange());
+  };
+  const moves = () =>
+    linearCalls().filter((c) => c.body.query.includes("SetState")).map((c) => [c.body.variables.id, c.body.variables.stateId]);
+  const tick = async (e: Env = env) => {
+    const pending: Promise<unknown>[] = [];
+    await (worker as any).scheduled({}, e, { waitUntil: (p: Promise<unknown>) => pending.push(p) });
+    await Promise.all(pending);
+  };
+
+  it("keeps the ticket in Blocked and says it waits when the relay doesn't know its project", async () => {
+    await viaWebhook(candidate());
+    expect(moves()).toEqual([]);
+    expect(comments()).toHaveLength(1);
+    expect(comments()[0]).toContain("doesn't know the project **Reader** yet");
+    expect(comments()[0]).toContain(MARKER);
+    expect(githubCalls()).toHaveLength(0);
+  });
+
+  it("moves to Agent Ready at once when the relay knows the project", async () => {
+    await viaWebhook(candidate({ project: "Backpack" }));
+    expect(moves()).toEqual([["blocked-1", "s-ready"]]);
+    expect(comments()[0]).toContain("Unblocked");
+  });
+
+  it("a ticket that doesn't wait for the project (no Auto-start) still goes to Todo", async () => {
+    const c: any = candidate();
+    c.labels = { nodes: [] };
+    await viaWebhook(c);
+    expect(moves()).toEqual([["blocked-1", "s-todo"]]);
+  });
+
+  it("the check starts the ticket without Koen once the relay knows the project", async () => {
+    waitingIssues = [candidate({ comments: [{ body: `⏳ waiting\n${MARKER}`, createdAt: minutesAgo(10) }] })];
+    await tick();
+    expect(moves()).toEqual([]); // still unknown
+    expect(comments()).toEqual([]);
+    calls = [];
+    await tick({ ...env, PROJECT_REPOS: { ...env.PROJECT_REPOS, Reader: "reader" } });
+    expect(moves()).toEqual([["blocked-1", "s-ready"]]);
+    expect(comments()[0]).toContain("KOE-10");
+    expect(comments()[0]).toContain("Unblocked");
+  });
+
+  it("goes to Needs Human with the reason when the relay still doesn't know the project after 30 minutes", async () => {
+    waitingIssues = [candidate({ comments: [{ body: `⏳ waiting\n${MARKER}`, createdAt: minutesAgo(31) }] })];
+    await tick();
+    expect(moves()).toEqual([["blocked-1", "s-human"]]);
+    expect(comments()[0]).toContain("still doesn't know the Linear project **Reader**");
+    expect(comments()[0]).toContain("PROJECT_REPOS");
+  });
+
+  it("the check leaves Blocked tickets that never waited alone", async () => {
+    waitingIssues = [candidate({ project: "Backpack" })];
+    await tick();
+    expect(moves()).toEqual([]);
+    expect(comments()).toEqual([]);
+  });
+
+  it("a ticket moved to Agent Ready by hand in a project that isn't set up gets the current message", async () => {
+    issue = makeIssue({ project: { name: "Nowhere" } });
+    await send(stateChange());
+    expect(stateUpdates()).toEqual(["s-human"]);
+    expect(comments()[0]).toContain("No GitHub repo is mapped to the Linear project **Nowhere**");
+  });
+
+  it("runs every 5 minutes", () => {
+    const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.triggers.crons).toEqual(["*/5 * * * *"]);
   });
 });
 
