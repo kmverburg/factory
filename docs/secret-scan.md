@@ -12,7 +12,7 @@ The last 24 hours, in every repo in the relay's `PROJECT_REPOS` (the factory and
 
 ## What it looks for
 
-- **Formats** of the secrets the factory uses: GitHub tokens (`ghp_`, `ghs_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`), Linear keys (`lin_api_`, `lin_oauth_`), Claude tokens (`sk-ant-`), Cloudflare tokens (`cfut_`, `cfat_`, `cfk_`) and private keys (`-----BEGIN … PRIVATE KEY-----`). Obvious placeholders (fewer than 10 different characters, like `xxxxxxxx`) and masked values (`***`) are ignored.
+- **Formats** of the secrets the factory uses: GitHub tokens (`ghp_`, `ghs_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`), Linear keys (`lin_api_`, `lin_oauth_`), Claude tokens (`sk-ant-`), Cloudflare tokens (`cfut_`, `cfat_`, `cfk_`) and private keys (`-----BEGIN … PRIVATE KEY-----`, only when key data follows the header: on the next lines or the same line, also with a written-out `\n` or a log timestamp before each line; a header alone or with a placeholder is not a leak, and the same key found twice is one ticket). Obvious placeholders (fewer than 10 different characters, like `xxxxxxxx`) and masked values (`***`) are ignored.
 - **The current values** of the factory's secrets (`CLAUDE_CODE_OAUTH_TOKEN`, `LINEAR_API_KEY`, the three Cloudflare tokens, `HEALTH_CHECK_SECRET`, `FACTORY_APP_PRIVATE_KEY`). Old Cloudflare tokens have no recognisable format, so this is how they are found. The values only exist in the scanner's memory as SHA-256 hashes: every word of the scanned text is hashed and compared to those hashes (a multi-line key is compared line by line). Nothing is ever printed or written with a secret or a piece of one.
 
 The scan is plain code (`agents/secrets/match.py` and `scan.sh`); no LLM reads the logs.
