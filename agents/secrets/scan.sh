@@ -35,7 +35,7 @@ scan_text() {
   while IFS= read -r hit; do
     [ -n "$hit" ] || continue
     jq -nc --arg k "$key" --arg w "$where" --argjson h "$hit" \
-      '{key: $k, where: $w, type: $h.type, how: $h.how} | .fp = ""' >> "$FINDINGS"
+      '{key: $k, where: $w, type: $h.type, how: $h.how, id: ($h.id // "")} | .fp = ""' >> "$FINDINGS"
   done < <(head -c "$MAX_BYTES" | python3 -I "$MATCH" 2>/dev/null || true)
 }
 
@@ -177,10 +177,10 @@ while IFS=$'\t' read -r repo _project worker; do
   while IFS= read -r line; do [ -n "$line" ] && need_koen+=("$line"); done < <(ensure_github_scanning "$repo")
 done < <(list_repos)
 
-# The same leak in the same place with the same type is one finding; its fingerprint does not contain the secret.
-jq -s -c '[.[]] | unique_by([.key, .type]) | .[]' "$FINDINGS" > "$TMP/unique.jsonl"
+# The same leak in the same place with the same type is one finding (the same private key anywhere, e.g. on a branch and after the merge, is one); its fingerprint does not contain the secret.
+jq -s -c '[.[]] | unique_by(if .id != "" then ["key", .id] else [.key, .type] end) | .[]' "$FINDINGS" > "$TMP/unique.jsonl"
 while IFS= read -r line; do
-  fp=$(jq -r '"\(.key)|\(.type)"' <<<"$line" | sha256sum | cut -c1-16)
+  fp=$(jq -r 'if .id != "" then "key|\(.id)" else "\(.key)|\(.type)" end' <<<"$line" | sha256sum | cut -c1-16)
   jq -c --arg fp "$fp" '.fp = $fp' <<<"$line"
 done < "$TMP/unique.jsonl" > "$FINDINGS"
 
