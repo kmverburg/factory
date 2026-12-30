@@ -340,15 +340,33 @@ if [ "$DRY" = 0 ] && [ "$repo_exists" = 1 ] && [ ! -f "$work/appdir" ]; then
 fi
 
 # --- 6. Factory wiring PR and its ticket -----------------------------------------------------------------------
+# $1 = the wiring ticket, $2 = its PR url. Puts the ticket in Needs Human, assigned to Koen, with what to decide (once:
+# a re-run that finds it in Needs Human already says nothing again). Never fails the run.
+wire_needs_koen() {
+  local ident=$1 url=$2 cur owner uuid
+  cur=$(linear_state_of "$ident" | cut -f1)
+  case "$(tr '[:upper:]' '[:lower:]' <<<"$cur")" in "needs human"|done|canceled|duplicate) return 0 ;; esac
+  linear_set_state "$ident" "Needs Human"
+  owner=$(linear_gql 'query($e: String!) { users(first: 1, filter: { email: { eq: $e } }) { nodes { id } } }' \
+    "$(jq -n --arg e "$FACTORY_OWNER_EMAIL" '{e: $e}')" 2>/dev/null | jq -r '.data.users.nodes[0].id // empty' 2>/dev/null) || owner=""
+  if [ -n "$owner" ]; then
+    uuid=$(linear_issue "$ident" 2>/dev/null | jq -r '.data.issue.id // empty' 2>/dev/null) || uuid=""
+    [ -z "$uuid" ] || linear_gql 'mutation($id: String!, $a: String!) { issueUpdate(id: $id, input: { assigneeId: $a }) { success } }' \
+      "$(jq -n --arg id "$uuid" --arg a "$owner" '{id: $id, a: $a}')" >/dev/null 2>&1 || echo "::warning::Could not assign $ident to $FACTORY_OWNER_EMAIL"
+  else echo "::warning::Linear user '$FACTORY_OWNER_EMAIL' not found; $ident is unassigned"; fi
+  linear_comment "$ident" "🙋 Koen, decide: should $project be added to the factory? $url adds it to \`PROJECT_REPOS\` and the log scout, which the reviewer never merges by itself. Comment \`approve\` here to merge it; \"Build version 1\" starts by itself once the relay is deployed with the new app."
+}
 wire_ident=""
 wire_tmp="$work/factory"
 if ! clone_out=$(git clone -q "$GIT_BASE/$OWNER/$FACTORY.git" "$wire_tmp" 2>&1); then
   step_fail "Could not clone the factory repo $OWNER/$FACTORY: $(printf '%s' "$clone_out" | tr '\n' ' ' | head -c 300 | scrub)"
 else
   cd "$wire_tmp"
-  branch="new-app/$name"
   already=$(python3 -I "$here/wire.py" check "$project" "$name" relay/wrangler.jsonc agents/scout/apps.json)
-  existing_pr=$(gh pr list -R "$OWNER/$FACTORY" --head "$branch" --state open --json number,url --jq '.[0].url // empty' 2>/dev/null) || existing_pr=""
+  # The open setup PR, whatever its branch: the current <ticket>-new-app-<name> (the relay and approve.sh need the ticket
+  # number first) or the old new-app/<name>. A re-run reuses it and never opens a second one.
+  existing_pr=$(gh pr list -R "$OWNER/$FACTORY" --state open --json url,headRefName 2>/dev/null \
+    | jq -r --arg old "new-app/$name" --arg re "^[a-z]+-[0-9]+-new-app-$name\$" '[.[]? | select(.headRefName == $old or (.headRefName | test($re)))][0].url // empty' 2>/dev/null) || existing_pr=""
   marker="new-app-wiring:$IDENTIFIER"
   if [ "$already" = both ]; then
     [ "$DRY" = 1 ] && say "$project is already in the relay and the scout list" || step_done "Factory wiring: $project was already in \`PROJECT_REPOS\` and \`agents/scout/apps.json\`"
@@ -363,8 +381,11 @@ else
        state: "todo", dedup: true, dedup_any_status: true, dedup_marker: $m, related: [$id]}')")
     wire_ident=$(awk '{print $2}' <<<"$out")
     if [ -z "$wire_ident" ]; then step_fail "Could not create the ticket for the factory wiring PR."
-    elif [ -n "$existing_pr" ]; then step_done "Factory wiring PR [$wire_ident]($existing_pr) (already open, reused)"
+    elif [ -n "$existing_pr" ]; then
+      step_done "Factory wiring PR [$wire_ident]($existing_pr) (already open, reused)"
+      wire_needs_koen "$wire_ident" "$existing_pr"
     else
+      branch="$(tr '[:upper:]' '[:lower:]' <<<"$wire_ident")-new-app-$name"
       git checkout -q -b "$branch"
       python3 -I "$here/wire.py" apply "$project" "$name" relay/wrangler.jsonc agents/scout/apps.json
       git add -A
@@ -372,8 +393,7 @@ else
         if gh_run pr create -R "$OWNER/$FACTORY" --head "$branch" --base main --title "$wire_ident: Add $project to the factory" --label agent-built --body "$(printf '## Summary\nAdds the new app **%s** (`%s`) to the relay'"'"'s `PROJECT_REPOS` and to the log scout'"'"'s `agents/scout/apps.json`. Opened by the new app workflow for %s.\n\n## How I tested it\nNot run: a two-line config change; the relay and scout tests run in CI.\n\n## Risks\nChanges `PROJECT_REPOS`, so Koen approves it. Once merged, the "Build version 1 of %s" ticket starts building.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)' "$project" "$repo" "$IDENTIFIER" "$name")"; then url=$(tail -n 1 <<<"$GH_OUT"); else url=""; fi
         if [ -n "$url" ]; then
           step_done "Factory wiring PR [$wire_ident]($url): adds $project to the relay and the scout (Koen approves it)"
-          linear_comment "$wire_ident" "🏭 Pull request: $url. It changes \`PROJECT_REPOS\`, so it waits for Koen's approval."
-          linear_set_state "$wire_ident" "In Review"
+          wire_needs_koen "$wire_ident" "$url"
         else step_fail "Could not open the wiring PR for $project: $(gh_err "GitHub App: Repository permissions → Pull requests (Read and write), on $OWNER/$FACTORY")"; fi
       else step_fail "Could not push the wiring branch to $OWNER/$FACTORY: $(printf '%s' "$push_out" | tr '\n' ' ' | head -c 300 | scrub)"; fi
     fi

@@ -121,6 +121,11 @@ export default {
     }
     return new Response("Accepted", { status: 202 });
   },
+
+  /** Every few minutes: tickets waiting for this relay to know their project (see releaseWaiting). */
+  async scheduled(_controller, env, ctx): Promise<void> {
+    ctx.waitUntil(releaseWaiting(env).catch((err) => console.warn("Checking tickets that wait for the relay failed", String(err))));
+  },
 } satisfies ExportedHandler<Env>;
 
 /**
@@ -625,10 +630,20 @@ async function labelOrigin(data: any, env: Env): Promise<boolean> {
   return true;
 }
 
+/**
+ * A ticket that is unblocked and would start (Agent Ready), but whose project this relay doesn't know yet, waits in Blocked
+ * with a comment holding this marker. The setup PR of a new app has just been merged, so the relay is still being deployed
+ * with the new app (docs/new-app.md). `releaseWaiting` checks again every few minutes.
+ */
+const WAITING_MARKER = "<!-- factory-waiting-relay -->";
+const WAITING_LIMIT_MS = 30 * 60 * 1000;
+
 interface BlockedCandidate {
   id: string;
   identifier: string;
   state: { name: string };
+  project?: { name: string } | null;
+  comments?: { nodes: { body: string; createdAt: string }[] };
   labels: { nodes: { name: string }[] };
   team: { states: { nodes: { id: string; name: string }[] } };
   inverseRelations: { nodes: { type: string; issue: { identifier: string; state: { type: string } } }[] };
@@ -655,6 +670,8 @@ async function releaseBlocked(issueId: string, env: Env): Promise<void> {
             relatedIssue {
               id identifier
               state { name }
+              project { name }
+              comments(first: 50) { nodes { body createdAt } }
               labels(first: 20) { nodes { name } }
               team { states(first: 30) { nodes { id name } } }
               inverseRelations(first: 30) { nodes { type issue { identifier state { type } } } }
@@ -671,40 +688,108 @@ async function releaseBlocked(issueId: string, env: Env): Promise<void> {
 
   for (const rel of done.relations.nodes) {
     if (rel.type !== "blocks") continue;
-    const blocked = rel.relatedIssue;
-    try {
-      if (!sameName(blocked.state.name, env.BLOCKED_STATE)) continue;
-      const blockers = blocked.inverseRelations.nodes.filter((r) => r.type === "blocks").map((r) => r.issue);
-      if (blockers.some((b) => b.state.type !== "completed" && b.state.type !== "canceled")) continue;
+    await releaseOne(rel.relatedIssue, done.identifier, env);
+  }
+}
 
-      const labels = blocked.labels.nodes.map((l) => l.name);
-      const hasLabel = (name: string) => labels.some((l) => sameName(l, name));
-      const canceled = blockers.some((b) => b.state.type === "canceled");
-      const toReady = !canceled && hasLabel(env.AUTO_START_LABEL) && !hasLabel(env.MANUAL_LABEL);
-      const target = toReady ? env.AGENT_READY_STATE : env.TODO_STATE;
+/**
+ * Releases one ticket from Blocked when all its blockers are finished (see releaseBlocked). `trigger` is the identifier
+ * of the ticket that just finished, or undefined when a later check is looking at it again. A ticket that would start,
+ * in a project this relay doesn't know yet, waits instead (up to 30 minutes, then Needs Human).
+ */
+async function releaseOne(blocked: BlockedCandidate, trigger: string | undefined, env: Env): Promise<void> {
+  try {
+    if (!sameName(blocked.state.name, env.BLOCKED_STATE)) return;
+    const blockers = blocked.inverseRelations.nodes.filter((r) => r.type === "blocks").map((r) => r.issue);
+    if (blockers.some((b) => b.state.type !== "completed" && b.state.type !== "canceled")) return;
 
-      const state = blocked.team.states.nodes.find((s) => sameName(s.name, target));
-      if (!state) {
-        console.warn(`Linear state "${target}" not found on the team of ${blocked.identifier}; leaving it in Blocked`);
-        continue;
+    const labels = blocked.labels.nodes.map((l) => l.name);
+    const hasLabel = (name: string) => labels.some((l) => sameName(l, name));
+    const canceled = blockers.some((b) => b.state.type === "canceled");
+    const toReady = !canceled && hasLabel(env.AUTO_START_LABEL) && !hasLabel(env.MANUAL_LABEL);
+    const via = trigger ?? blockers.map((b) => b.identifier).join(", ");
+
+    if (toReady && blocked.project?.name && !findRepo(blocked.project.name, env.PROJECT_REPOS)) {
+      const waiting = (blocked.comments?.nodes ?? []).find((c) => c.body.includes(WAITING_MARKER));
+      if (!waiting) {
+        await addComment(
+          blocked.id,
+          `⏳ ${via} is done, but the relay doesn't know the project **${blocked.project.name}** yet: it is probably still being deployed with the new app. This ticket stays in ${env.BLOCKED_STATE} and starts by itself once the relay knows the project. If that takes more than 30 minutes it goes to ${env.NEEDS_HUMAN_STATE}.\n${WAITING_MARKER}`,
+          env,
+        );
+        console.log(`${blocked.identifier}: waiting for the relay to know project "${blocked.project.name}"`);
+        return;
       }
-      await linear(
-        `mutation SetState($id: String!, $stateId: String!) {
-          issueUpdate(id: $id, input: { stateId: $stateId }) { success }
-        }`,
-        { id: blocked.id, stateId: state.id },
+      if (Date.now() - new Date(waiting.createdAt).getTime() < WAITING_LIMIT_MS) return;
+      const human = blocked.team.states.nodes.find((s) => sameName(s.name, env.NEEDS_HUMAN_STATE));
+      if (!human) {
+        console.warn(`Linear state "${env.NEEDS_HUMAN_STATE}" not found on the team of ${blocked.identifier}; leaving it in Blocked`);
+        return;
+      }
+      await setStateById(blocked.id, human.id, env);
+      await addComment(
+        blocked.id,
+        `Factory couldn't start this: the relay still doesn't know the Linear project **${blocked.project.name}** 30 minutes after ${via} was done. Check that the setup pull request that adds it to \`PROJECT_REPOS\` is merged and that the relay's deploy on \`main\` succeeded, then move this ticket to ${env.AGENT_READY_STATE}.`,
         env,
       );
-      const message = canceled
-        ? `🏭 The plan changed: a ticket blocking this one was canceled (${done.identifier} triggered this check). Moved to ${target} for a human to decide.`
-        : toReady
-          ? `🏭 Unblocked: ${done.identifier} was the last ticket blocking this one. It has **${env.AUTO_START_LABEL}**, so it moved to ${target}.`
-          : `🏭 Unblocked: ${done.identifier} was the last ticket blocking this one. Moved to ${target}.`;
-      await addComment(blocked.id, message, env);
-      console.log(`${blocked.identifier}: unblocked by ${done.identifier}, moved to ${target}`);
-    } catch (err) {
-      console.warn(`Releasing ${blocked.identifier} failed`, String(err));
+      console.log(`${blocked.identifier}: the relay still doesn't know project "${blocked.project.name}", moved to ${env.NEEDS_HUMAN_STATE}`);
+      return;
     }
+
+    const target = toReady ? env.AGENT_READY_STATE : env.TODO_STATE;
+    const state = blocked.team.states.nodes.find((s) => sameName(s.name, target));
+    if (!state) {
+      console.warn(`Linear state "${target}" not found on the team of ${blocked.identifier}; leaving it in Blocked`);
+      return;
+    }
+    await setStateById(blocked.id, state.id, env);
+    const message = canceled
+      ? `🏭 The plan changed: a ticket blocking this one was canceled (${via} triggered this check). Moved to ${target} for a human to decide.`
+      : toReady
+        ? `🏭 Unblocked: ${via} was the last ticket blocking this one. It has **${env.AUTO_START_LABEL}**, so it moved to ${target}.`
+        : `🏭 Unblocked: ${via} was the last ticket blocking this one. Moved to ${target}.`;
+    await addComment(blocked.id, message, env);
+    console.log(`${blocked.identifier}: unblocked by ${via}, moved to ${target}`);
+  } catch (err) {
+    console.warn(`Releasing ${blocked.identifier} failed`, String(err));
+  }
+}
+
+async function setStateById(issueId: string, stateId: string, env: Env): Promise<void> {
+  await linear(
+    `mutation SetState($id: String!, $stateId: String!) {
+      issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+    }`,
+    { id: issueId, stateId },
+    env,
+  );
+}
+
+/**
+ * Runs every few minutes (cron trigger): looks at the Blocked tickets that wait for the relay to know their project and
+ * lets `releaseOne` start them, or send them to Needs Human after 30 minutes.
+ */
+async function releaseWaiting(env: Env): Promise<void> {
+  const data = await linear<{ issues: { nodes: BlockedCandidate[] } }>(
+    `query WaitingForRelay($state: String!) {
+      issues(first: 20, filter: { state: { name: { eqIgnoreCase: $state } } }) {
+        nodes {
+          id identifier
+          state { name }
+          project { name }
+          comments(first: 50) { nodes { body createdAt } }
+          labels(first: 20) { nodes { name } }
+          team { states(first: 30) { nodes { id name } } }
+          inverseRelations(first: 30) { nodes { type issue { identifier state { type } } } }
+        }
+      }
+    }`,
+    { state: env.BLOCKED_STATE },
+    env,
+  );
+  for (const blocked of data.issues.nodes) {
+    if (!(blocked.comments?.nodes ?? []).some((c) => c.body.includes(WAITING_MARKER))) continue;
+    await releaseOne(blocked, undefined, env);
   }
 }
 

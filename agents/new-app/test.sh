@@ -72,8 +72,8 @@ case "$*" in
   "api -X POST repos/kmverburg/my-notes/rulesets"*) cat >> "$STATE/ruleset.json"; touch "$STATE/ruleset" ;;
   "pr list -R kmverburg/my-notes "*) [ -f "$STATE/pr-app" ] && echo "https://github.com/kmverburg/my-notes/pull/3" ;;
   "pr create -R kmverburg/my-notes "*) touch "$STATE/pr-app"; echo "https://github.com/kmverburg/my-notes/pull/3" ;;
-  "pr list"*) [ -f "$STATE/pr" ] && echo "https://github.com/kmverburg/factory/pull/7" ;;
-  "pr create"*) touch "$STATE/pr"; echo "https://github.com/kmverburg/factory/pull/7" ;;
+  "pr list"*) if [ -f "$STATE/pr" ]; then jq -nc --arg h "$(cat "$STATE/pr")" '[{url: "https://github.com/kmverburg/factory/pull/7", headRefName: $h}]'; else echo '[]'; fi ;;
+  "pr create"*) all="$*"; b=${all#*--head }; echo "${b%% *}" > "$STATE/pr"; echo "https://github.com/kmverburg/factory/pull/7" ;;
 esac
 exit 0
 GH
@@ -122,9 +122,11 @@ case "$url" in
         [ -f "$STATE/tickets" ] || echo '[]' > "$STATE/tickets"
         jq -c --argjson n "$n" --argjson i "$(jq -c .input <<<"$v")" '. + [{id: "u\($n)", identifier: "KV-\($n)", url: "https://linear.app/KV-\($n)", title: $i.title, description: $i.description}]' "$STATE/tickets" > "$STATE/tickets.new" && mv "$STATE/tickets.new" "$STATE/tickets"
         echo "{\"data\":{\"issueCreate\":{\"issue\":{\"identifier\":\"KV-$n\",\"url\":\"https://linear.app/KV-$n\"}}}}" ;;
+      *issueUpdate*) [ "$(jq -r '.s // empty' <<<"$v")" != s-nh ] || touch "$STATE/nh-$(jq -r .id <<<"$v")"; echo '{"data":{"issueUpdate":{"success":true}}}' ;;
       *issueLabelCreate*) echo '{"data":{"issueLabelCreate":{"issueLabel":{"id":"l-new"}}}}' ;;
       *"issue(id"*) id=$(jq -r .id <<<"$v")
-        jq -nc --arg id "$id" '{data: {issue: {id: ("u-" + $id), identifier: $id, url: "https://linear.app/\($id)", description: "", state: {name: "Agent Working", type: "started"}, project: {id: "p-Factory"}, labels: {nodes: []},
+        st="Agent Working"; [ ! -f "$STATE/nh-u-$id" ] || st="Needs Human"
+        jq -nc --arg id "$id" --arg st "$st" '{data: {issue: {id: ("u-" + $id), identifier: $id, url: "https://linear.app/\($id)", description: "", state: {name: $st, type: "started"}, project: {id: "p-Factory"}, labels: {nodes: []},
           team: {id: "t1", states: {nodes: [{id: "s-done", name: "Done", type: "completed"}, {id: "s-nh", name: "Needs Human", type: "started"}, {id: "s-blocked", name: "Blocked", type: "unstarted"}, {id: "s-review", name: "In Review", type: "started"}]}, labels: {nodes: []}}}}}' ;;
       *) echo '{"data":{"ok":true}}' ;;
     esac ;;
@@ -162,7 +164,7 @@ check "dry run: no Cloudflare writes" 0 "$(grep -c '^POST https://api.cloudflare
 check "dry run: lists what it would create" 1 "$(grep -c 'would create the repo' "$t/out.txt")"
 check "dry run: lists the first ticket" 1 "$(grep -c 'would create "Build version 1 of my-notes"' "$t/out.txt")"
 check "dry run: lists the runtime secrets ticket" 1 "$(grep -c 'would file a manual ticket for the runtime secrets: OPENAI_API_KEY' "$t/out.txt")"
-check "dry run: no files in the factory remote" 0 "$(git --git-dir="$BASE/kmverburg/factory.git" branch --list 'new-app/*' | wc -l)"
+check "dry run: no files in the factory remote" 0 "$(git --git-dir="$BASE/kmverburg/factory.git" branch --list '*new-app*' | wc -l)"
 
 # Missing Cloudflare permission: one manual ticket, nothing else created.
 CF_GROUPS='["Workers Scripts Write","DNS Write","Zone Read","Workers KV Storage Write"]' run
@@ -190,10 +192,15 @@ check "full: reusable policy created from Backpack's rules" 1 "$(grep -c '^POST 
 check "full: policy is created before the app" 1 "$(grep '^POST https://api.cloudflare' "$CURL_LOG" | head -1 | grep -c 'access/policies')"
 check "full: Access app created with the standard policy, no app-specific one" 1 "$(grep -c '^POST https://api.cloudflare.*access/apps.*"domain":"notes.example.com".*"policies":\["pol1"\]' "$CURL_LOG")"
 check "full: nobody is let in by an app-specific email" 0 "$(grep '^POST https://api.cloudflare.*access/apps' "$CURL_LOG" | grep -c 'linear@kmverburg.nl')"
-check "full: OWNER_EMAIL not used for Access" 0 "$(grep -c 'FACTORY_OWNER_EMAIL\|ACCESS_EMAIL' "$here/run.sh" || true)"
-check "full: wiring branch pushed" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" branch --list 'new-app/my-notes' | wc -l)"
-check "full: wiring branch edits the relay" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" show new-app/my-notes:relay/wrangler.jsonc | grep -c '"My Notes": "my-notes"')"
-check "full: wiring branch edits the scout list" "My Notes" "$(git --git-dir="$BASE/kmverburg/factory.git" show new-app/my-notes:agents/scout/apps.json | jq -r '.[-1].project')"
+check "full: OWNER_EMAIL not used for Access" 0 "$(grep -c 'ACCESS_EMAIL' "$here/run.sh" || true)"
+check "full: wiring branch pushed" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" branch --list 'kv-100-new-app-my-notes' | wc -l)"
+check "full: wiring branch edits the relay" 1 "$(git --git-dir="$BASE/kmverburg/factory.git" show kv-100-new-app-my-notes:relay/wrangler.jsonc | grep -c '"My Notes": "my-notes"')"
+check "full: wiring branch edits the scout list" "My Notes" "$(git --git-dir="$BASE/kmverburg/factory.git" show kv-100-new-app-my-notes:agents/scout/apps.json | jq -r '.[-1].project')"
+check "full: wiring branch starts with the ticket number" 1 "$(grep 'pr create' "$GH_LOG" | grep -c -- '--head kv-100-new-app-my-notes ')"
+check "full: wiring ticket goes to Needs Human" 1 "$(grep issueUpdate "$CURL_LOG" | grep '"u-KV-100"' | grep -c s-nh)"
+check "full: wiring ticket is assigned to Koen" 1 "$(grep issueUpdate "$CURL_LOG" | grep -c '"a":"u-koen"')"
+check "full: wiring ticket is never put in In Review" 0 "$(grep issueUpdate "$CURL_LOG" | grep -c s-review)"
+check "full: wiring ticket comment says what to decide and to approve" 1 "$(comments | grep -c 'Koen, decide: should My Notes be added to the factory.*Comment `approve`')"
 check "full: PR opened with the agent-built label" 1 "$(grep 'pr create' "$GH_LOG" | grep -c 'agent-built')"
 check "full: PR title has the wiring ticket" 1 "$(grep 'pr create' "$GH_LOG" | grep -c 'KV-100: Add My Notes to the factory')"
 check "full: first ticket" 1 "$(inputs | jq -r .title | grep -c '^Build version 1 of my-notes$')"
@@ -219,6 +226,7 @@ check "again: no second project" 0 "$(count 'projectCreate' "$CURL_LOG")"
 check "again: no second Access app or policy" 0 "$(grep -c '^POST https://api.cloudflare' "$CURL_LOG" || true)"
 check "again: Access app not changed" 0 "$(grep -c '^PUT https://api.cloudflare' "$CURL_LOG" || true)"
 check "again: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
+check "again: wiring ticket not asked about twice" 0 "$(comments | grep -c 'Koen, decide' || true)"
 check "again: no tickets created" 0 "$(count 'issueCreate' "$CURL_LOG")"
 check "again: still Done" 1 "$(count '"s-done"' "$CURL_LOG")"
 check "again: comment says Build version 1 already exists" 1 "$(last_comment | grep -c 'Build version 1 already exists: \[KV-[0-9]*\](https://linear.app/KV-[0-9]*) (Todo)')"
@@ -232,6 +240,19 @@ for st in Done Canceled Duplicate; do
   v1_uuid=$(jq -r '.[] | select(.description | contains("new-app-v1:")) | .id' "$STATE/tickets")
   check "again with Build version 1 $st: its status is not changed" 0 "$(grep issueUpdate "$CURL_LOG" | grep -c "\"$v1_uuid\"" || true)"
 done
+
+# An open setup PR on the old branch name (new-app/<name>) is reused too: no second PR.
+echo "new-app/my-notes" > "$STATE/pr"
+run
+check "old branch: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
+check "old branch: the open PR is reused" 1 "$(grep -c 'already open, reused' "$t/out.txt")"
+echo "kv-100-new-app-my-notes" > "$STATE/pr"
+run
+check "new branch: no second wiring PR" 0 "$(count 'pr create' "$GH_LOG")"
+echo "kv-100-something-else" > "$STATE/pr"
+run
+check "unrelated open PR: not mistaken for the setup PR" 0 "$(grep -c 'already open, reused' "$t/out.txt")"
+echo "kv-100-new-app-my-notes" > "$STATE/pr"
 
 # Public by default.
 check "full: no private warning" 0 "$(last_comment | grep -c 'is \*\*private\*\*' || true)"
@@ -286,7 +307,7 @@ check "replace: attached first, deleted after" "PUT DELETE" "$(grep '^\(PUT\|DEL
 reset
 FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
 check "cf error: ticket not Done" 0 "$(count '"s-done"' "$CURL_LOG")"
-check "cf error: Needs Human" 1 "$(count '"s-nh"' "$CURL_LOG")"
+check "cf error: Needs Human" 1 "$(grep issueUpdate "$CURL_LOG" | grep '"u-KV-90"' | grep -c s-nh)"
 check "cf error: shows status and Cloudflare's message" 1 "$(last_comment | grep -c 'Could not create the Cloudflare Access application for notes.example.com: HTTP 403: Authentication error\.')"
 check "cf error: names the user token and its last 4 characters" 1 "$(last_comment | grep -c 'Token used: user token (cfut_…XYZ1)')"
 check "cf error: names the permission" 1 "$(last_comment | grep -c 'Permission needed: Cloudflare token: Account → Access: Apps and Policies → Edit')"
@@ -387,7 +408,7 @@ seed_repo "" ""
 FAKE_ACCESS_POST_STATUS=403 FAKE_ACCESS_POST_BODY='{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}' run
 check "repair, no Access app: no PR" 0 "$(count 'pr create.*kmverburg/my-notes' "$GH_LOG")"
 check "repair, no Access app: clear error" 1 "$(last_comment | grep -c 'Could not check the Access settings of kmverburg/my-notes: there is no Cloudflare Access application for notes.example.com')"
-check "repair, no Access app: Needs Human" 1 "$(count '"s-nh"' "$CURL_LOG")"
+check "repair, no Access app: Needs Human" 1 "$(grep issueUpdate "$CURL_LOG" | grep '"u-KV-90"' | grep -c s-nh)"
 
 # access_vars.py on its own: only [vars] is read and written.
 printf '[vars]\nA = "1"\nACCESS_TEAM_DOMAIN = "x" # c\nACCESS_AUD = ""\n\n[previews.vars]\nACCESS_TEAM_DOMAIN = "p"\nACCESS_AUD = "p"\n' > "$t/v.toml"

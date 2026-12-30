@@ -5,6 +5,9 @@
   "compatibility_date": "2025-06-01",
   "observability": { "enabled": true },
 
+  // Every 5 minutes: starts tickets that waited for the relay to learn a new app's project, or sends them to Needs Human.
+  "triggers": { "crons": ["*/5 * * * *"] },
+
   "vars": {
     // Linear workflow state names (must match your team's statuses exactly).
     "AGENT_READY_STATE": "Agent Ready",
