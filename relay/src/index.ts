@@ -771,8 +771,8 @@ async function setStateById(issueId: string, stateId: string, env: Env): Promise
  */
 async function releaseWaiting(env: Env): Promise<void> {
   const data = await linear<{ issues: { nodes: BlockedCandidate[] } }>(
-    `query WaitingForRelay($state: String!) {
-      issues(first: 20, filter: { state: { name: { eqIgnoreCase: $state } } }) {
+    `query WaitingForRelay($s: String!) {
+      issues(first: 100, filter: { state: { name: { eqIgnoreCase: $s } } }) {
         nodes {
           id identifier
           state { name }
@@ -784,7 +784,7 @@ async function releaseWaiting(env: Env): Promise<void> {
         }
       }
     }`,
-    { state: env.BLOCKED_STATE },
+    { s: env.BLOCKED_STATE },
     env,
   );
   for (const blocked of data.issues.nodes) {
