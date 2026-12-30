@@ -17,6 +17,12 @@ Every ticket of the Factory team that changed in the last 14 days becomes a **ti
 
 The other numbers the report used to list (lead time, fix rounds, ideas by origin, per-reason lists) are records fields now and are shown by Foreman.
 
+## Notices
+
+The daily health check files tickets only for what is broken; workflow warnings are **notices** ([levels](health-check.md#levels-broken-or-notice)). The report runs `check_workflow_warnings` (`agents/health/checks.sh`) over the last 7 days for every repo in the relay's `PROJECT_REPOS` and adds one short section "Notices", grouped by cause across all repos (`notices.jq`: numbers in the text are ignored, so the same warning with another version number is one cause; at most 5 causes are shown). Needs `GH_TOKEN` and `FACTORY_REPO`/`GITHUB_REPOSITORY`; left out without them. The factory's own best-effort warnings are not notices. Warning text is untrusted log text: masked, shown in code spans only, never given to Claude.
+
+The only notice that becomes a ticket is a **deprecation** (a warning containing "deprecat"), at most one per repo (`Factory health: deprecation in the workflows of <repo>`, marker `Health check: \`deprecation-<repo>\``, created through the issue writer), and only when the repo had a deprecation in two reports in a row. The update ends with a hidden marker `<!-- factory-notices: deprecation:<repo> … -->`; the next report reads the previous update's marker (`linear_last_project_update`). Tests: the "notices" and "deprecation" cases in `agents/report/test.sh`.
+
 ## Health
 
 - **On track**: failed runs did not go up and the autonomous share did not go down.
