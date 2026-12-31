@@ -12,7 +12,7 @@ flowchart TB
     follow["Reviewer follow-ups"]
     scout["Log scout (daily)"]
     health["Health check + secret scan (daily)<br/>stuck check (hourly)"]
-    watch["Deploy watch (15 min)"]
+    watch["Deploy watch + deploy check (15 min)"]
     deps["Dependency check (weekly)"]
     sync["Caller sync"]
     newapp["New app workflow<br/>(ticket labelled New app)"]
@@ -108,7 +108,7 @@ flowchart TB
 
 **Outside services.** GitHub holds the repos and runs the agents, using the factory app (acts as the factory) and the Claude app. Cloudflare runs the apps as Workers, builds them with Workers Builds when `main` changes, and keeps their Workers Logs, which the scout and deploy watch read. Linear is where Koen works. Infisical is the one place for secrets: `/shared` goes to the factory and app repos, `/cloudflare/factory-relay` to the relay Worker, and `/github/factory` to the repos that need those extra tokens (README, "Secrets").
 
-**The apps** (Backpack, Feast) are merged to `main` and deployed by Cloudflare Workers Builds; an hour later deploy watching compares production with the day before and opens a revert PR (never auto-merged) if it got worse.
+**The apps** (Backpack, Feast) are merged to `main` and deployed by Cloudflare Workers Builds; an hour later deploy watching compares production with the day before and opens a revert PR (never auto-merged) if it got worse. Apps that deploy through GitHub Actions also get the deploy check: a failed deploy of a merged change is started again once, and if it fails again the ticket goes to Needs Human ([deploy watch](deploy-watch.md#a-merge-that-doesnt-go-live-the-deploy-check)).
 
 ## 2. A ticket's life
 

@@ -203,7 +203,7 @@ Every ticket the factory creates goes through one shared part, `agents/lib/issue
 
 ## Deploy watch
 
-An hour after an app deploys a merge to `main`, the factory compares production with the 24 hours before (error rate, 5xx rate, request time). If it clearly got worse, it opens a revert PR (never auto-merged) and a Needs Human ticket; otherwise it comments that all is normal. Details and settings: [docs/deploy-watch.md](docs/deploy-watch.md).
+An hour after an app deploys a merge to `main`, the factory compares production with the 24 hours before (error rate, 5xx rate, request time). If it clearly got worse, it opens a revert PR (never auto-merged) and a Needs Human ticket; otherwise it comments that all is normal. The same workflow starts a failed GitHub Actions deploy of a merged change again once and sends it to Needs Human if it fails again. Details and settings: [docs/deploy-watch.md](docs/deploy-watch.md).
 
 ## Checks on this repo
 
