@@ -10,8 +10,13 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/curl" <<'CU'
 #!/usr/bin/env bash
-data=""
-while [ $# -gt 0 ]; do case "$1" in -d) data=$2; shift ;; esac; shift; done
+data=""; out=""; auth=""; last=""
+while [ $# -gt 0 ]; do case "$1" in -d) data=$2; shift ;; -o) out=$2; shift ;; -H) auth=$2; shift ;; *) last=$1 ;; esac; shift; done
+if [ -n "$out" ]; then
+  echo "download $last auth=${auth:+yes}" >> "$CURL_LOG"
+  case "$last" in *broken*) exit 22 ;; *.png) printf '\211PNG\r\n\032\n\0\0\0\rIHDR\0\0\0\1\0\0\0\1\10\6\0\0\0\37\25\304\211' > "$out" ;; *) echo "not an image" > "$out" ;; esac
+  exit 0
+fi
 echo "$data" | jq -c . >> "$CURL_LOG"
 case "$data" in
   *"projects(first"*) echo '{"data":{"projects":{"nodes":[{"id":"p-bp","name":"Backpack","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-triage","name":"Triage","type":"triage"}]},"labels":{"nodes":[{"id":"o-human","name":"Human","parent":{"name":"Origin"}}]}}]}}]}}}' ;;
@@ -23,6 +28,7 @@ CU
 cat > "$tmp/bin/claude" <<'CL'
 #!/usr/bin/env bash
 cat > "$PROMPT_LOG"
+grep -oE '/[^ ]*image-[0-9]+\.png' "$PROMPT_LOG" | while read -r f; do [ -s "$f" ] && echo "$f" >> "$PROMPT_LOG.seen"; done
 printf '%s\n' "$CLAUDE_ANSWER"
 CL
 chmod +x "$tmp/bin/"*
@@ -70,6 +76,21 @@ MANUAL=$(jq -c '.manual = true | .steps = ["Open Cloudflare","Create a token"] |
 ISSUE_TITLE="backpack: need a token" ISSUE_DESCRIPTION="" ISSUE_PROJECT="" CLAUDE_ANSWER="$MANUAL" run
 check "manual note: factory:manual label is requested" 1 "$(count 'factory:manual' "$CURL_LOG")"
 check "manual note: exact steps in the ticket" 1 "$(updates | jq -r .description | grep -c '^1. Open Cloudflare')"
+
+IMG='![a](https://uploads.linear.app/o/x/one.png) text ![b](https://uploads.linear.app/o/x/two.png) ![c](https://uploads.linear.app/o/x/broken.png) ![d](https://example.com/p.png)'
+rm -f "$PROMPT_LOG.seen"
+ISSUE_TITLE="backpack: see the screenshot" ISSUE_DESCRIPTION="$IMG" ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
+check "images: the files exist for Claude and are listed in the prompt" 3 "$(grep -c 'image-[0-9]\.png' "$PROMPT_LOG")"
+check "images: Claude could open every file" 3 "$(wc -l < "$PROMPT_LOG.seen")"
+check "images: Linear key only to Linear's upload host" 3 "$(count 'download https://uploads.linear.app.* auth=yes' "$CURL_LOG")"
+check "images: no key to other hosts" 1 "$(count 'download https://example.com/p.png auth=$' "$CURL_LOG")"
+check "images: failed download is a warning" 1 "$(count '::warning::Could not download' "$tmp/out.txt")"
+check "images: the run still rewrites the ticket" 1 "$(count issueUpdate "$CURL_LOG")"
+check "images: the original images stay in the ticket" 1 "$(updates | jq -r .description | grep -c 'uploads.linear.app/o/x/one.png')"
+check "images: no failure exit" 0 "$(count '^exit' "$tmp/out.txt")"
+check "images: key not in the prompt" 0 "$(count 'lin_api_x' "$PROMPT_LOG")"
+ISSUE_TITLE="backpack: broken" ISSUE_DESCRIPTION='![c](https://uploads.linear.app/o/x/broken.png)' ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
+check "only a failed image: continues with the text" 1 "$(count issueUpdate "$CURL_LOG")"
 
 ISSUE_TITLE="Show the weight" ISSUE_DESCRIPTION="Original note from Koen (x)" ISSUE_PROJECT="Backpack" CLAUDE_ANSWER="$READY" run
 check "already rewritten: nothing happens" 0 "$(count 'issueUpdate' "$CURL_LOG")"
