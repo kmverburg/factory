@@ -54,7 +54,7 @@ case "$*" in
   "api repos/o/factory/actions/runs/"[0-9]*" --jq "*) printf 'completed\t%s\t2\n' "${RERUN_RESULT-failure}" ;;
   *"/actions/workflows/"*) ;;
   *"repos/o/factory/commits"*"/check-runs"*) echo "Workers Builds: factory" ;;
-  *"/check-runs"*) printf 'check\nDeploy / check\n' ;;
+  *"/check-runs"*) printf '%b' "${CHECK_RUNS-check\nDeploy / check\n}" ;;
   *"/status"*) ;;
   "pr list"*) echo '[{"number":9,"headRefName":"kv-1-thing","mergedAt":"2020-01-01T00:00:00Z"}]' ;;
 esac
@@ -359,6 +359,13 @@ check "apps: Backpack without the check job required fails" 1 "$(count 'FAIL  cl
 check "apps: the factory is not affected by that" 0 "$(count 'FAIL  cloudflare-factory' "$tmp/out.txt")"
 BACKPACK_REQUIRED='Deploy / check' run --dry-run
 check "apps: a workflow-prefixed check job counts" 0 "$(count 'FAIL  cloudflare-' "$tmp/out.txt")"
+CHECK_RUNS='check\tfailure\nDeploy / check\tfailure\n' run --dry-run
+check "apps: a failed deploy of the latest commit on main is broken" 1 "$(count 'FAIL  cloudflare-backpack' "$tmp/out.txt")"
+check "apps: the failed deploy is named" 1 "$(count 'deploy of the latest commit on `main` failed' "$tmp/out.txt")"
+CHECK_RUNS='check\tsuccess\nDeploy / check\tsuccess\n' run --dry-run
+check "apps: a successful deploy is fine" 0 "$(count 'FAIL  cloudflare-backpack' "$tmp/out.txt")"
+CHECK_RUNS='check\tcancelled\nDeploy / check\t\n' run --dry-run
+check "apps: a cancelled or running deploy is not a failure" 0 "$(count 'FAIL  cloudflare-backpack' "$tmp/out.txt")"
 echo '[{"project":"Backpack","repo":"backpack","worker":"backpack"}]' > "$tmp/apps-nocf.json"
 APPS_FILE="$tmp/apps-nocf.json" run --dry-run
 check "apps: without a cloudflare setting an app needs Workers Builds" 1 "$(count 'FAIL  cloudflare-backpack' "$tmp/out.txt")"

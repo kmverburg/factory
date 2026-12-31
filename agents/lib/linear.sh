@@ -12,14 +12,16 @@ linear_issue() {
   linear_gql 'query($id: String!) { issue(id: $id) { id identifier title description url state { name type } project { id } labels(first: 250) { nodes { id name parent { name } } } team { id states { nodes { id name type } } labels(first: 250) { nodes { id name parent { name } } } } } }' \
     "$(jq -n --arg id "$1" '{id: $id}')"
 }
-# $1 = issue, $2 = state name (case-insensitive). Done, Canceled and Blocked issues are never moved.
+# $1 = issue, $2 = state name (case-insensitive). Done, Canceled and Blocked issues are never moved
+# (LINEAR_ALLOW_REOPEN=1 lets a Done ticket move again: the deploy check, when a merged change turns out not to be live).
 linear_set_state() {
   local data uuid state_id
   data=$(linear_issue "$1") || { echo "::warning::Linear lookup failed"; return 0; }
   uuid=$(jq -r '.data.issue.id // empty' <<<"$data")
   # Never reopen a finished issue: a run that ends after the PR was merged must not undo "Done".
   case "$(jq -r '.data.issue.state.type // empty' <<<"$data")" in
-    completed|canceled) echo "::notice::Linear issue $1 is already $(jq -r '.data.issue.state.name' <<<"$data"); not moving it to '$2'"; return 0 ;;
+    completed) if [ -z "$LINEAR_ALLOW_REOPEN" ]; then echo "::notice::Linear issue $1 is already $(jq -r '.data.issue.state.name' <<<"$data"); not moving it to '$2'"; return 0; fi ;;
+    canceled) echo "::notice::Linear issue $1 is already $(jq -r '.data.issue.state.name' <<<"$data"); not moving it to '$2'"; return 0 ;;
   esac
   # Blocked tickets wait on other tickets (or on Koen's manual work); only the relay's unblock step moves them on.
   if [ "$(jq -r '.data.issue.state.name // "" | ascii_downcase' <<<"$data")" = "blocked" ] && [ "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" != "blocked" ]; then

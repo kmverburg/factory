@@ -2,6 +2,8 @@
 # production for that hour with the 24 hours before it. Normal -> a comment on the ticket; clearly worse -> a revert
 # PR (never merged automatically) and a Needs Human ticket. Can also be started by hand; "dry run" only prints the
 # comparison for the deploys of the last 24 hours and opens nothing.
+# The same run also does the deploy check (agents/deploy/): a merge whose GitHub Actions deploy failed gets its failed
+# jobs started again once; if that fails too, the ticket goes to Needs Human.
 name: Deploy watch
 
 on:
@@ -63,3 +65,13 @@ jobs:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
         run: bash agents/watch/watch.sh
+
+      # Apps that deploy through GitHub Actions: a failed deploy is started again once, then reported (agents/deploy/check.sh).
+      - name: Check the deploys
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_OWNER: ${{ github.repository_owner }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '1' || '' }}
+        run: bash agents/deploy/check.sh

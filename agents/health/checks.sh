@@ -181,10 +181,12 @@ app_required_check() { jq -r --arg r "${1##*/}" '[.[] | select(.repo == $r) | .c
 
 # $1 = repo, $2 = worker
 check_cloudflare() {
-  local repo=$1 worker=$2 want required cf names res code file tag
+  local repo=$1 worker=$2 want required cf names runs_tsv res code file tag
   want=$(app_required_check "$repo")
   required=$(required_checks "$repo")
-  names=$({ gh api "repos/$repo/commits/main/check-runs?per_page=100" --jq '.check_runs[].name' 2>/dev/null
+  # One line per check run: "name<TAB>conclusion" (the conclusion is empty while it runs); statuses have no conclusion here.
+  runs_tsv=$(gh api "repos/$repo/commits/main/check-runs?per_page=100" --jq '.check_runs[] | [.name, (.conclusion // "")] | @tsv' 2>/dev/null || true)
+  names=$({ cut -f1 <<<"$runs_tsv"
             gh api "repos/$repo/commits/main/status" --jq '.statuses[].context' 2>/dev/null; } || true)
   if [ -n "$want" ]; then
     # Deploys through GitHub Actions: the deploy workflow's job (e.g. "check", or "Deploy / check") must be required and report.
@@ -195,6 +197,10 @@ check_cloudflare() {
       while IFS= read -r c; do
         [ -n "$c" ] || continue
         grep -qxF "$c" <<<"$names" || problem "The required check \`$c\` did not report on the latest commit of \`main\`."
+        # The deploy of the latest commit failed (a deploy that stays failed after the deploy check's retry, agents/deploy/): the app is not live.
+        if awk -F'\t' -v c="$c" '$1 == c && ($2 == "failure" || $2 == "timed_out") { f = 1 } END { exit !f }' <<<"$runs_tsv"; then
+          problem "The deploy of the latest commit on \`main\` failed (\`$c\`), so the app is still on an older version."
+        fi
       done <<<"$cf"
     fi
     finish "cloudflare-${repo##*/}" "Deploy check of ${repo##*/} is incomplete" \

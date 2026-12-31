@@ -17,6 +17,18 @@ Code: `agents/watch/` (`watch.sh`, `compare.jq`, `defaults.json`), workflow `.gi
    - **Too little traffic:** `not enough traffic to judge`, no comparison. This also applies when the 24 hours before have too few requests.
    - **Clearly worse:** a ticket "Revert: <original ticket>" in the app's project (Needs Human, Origin › Agent, Delivery › Human involved, related to the original) with the numbers that triggered it; a **revert PR** (`git revert` of the merge, branch `<revert ticket>-revert-<ticket>`, title `<revert ticket>: Revert "…"`) opened with the factory app's token; and a comment on the original ticket linking both. If the revert doesn't apply cleanly (later commits touch the same lines) there is no PR: the ticket says to revert by hand.
 
+## A merge that doesn't go live (the deploy check)
+
+Apps that deploy through GitHub Actions (`"cloudflare": {"required_check": …}` in `agents/scout/apps.json`; the workflow is `deploy.yml`, or `cloudflare.deploy_workflow`) can merge a change whose deploy then fails (for example a flaky test). The deploy watch above only sees deploys that succeeded, so `agents/deploy/check.sh` runs in the same workflow, every 15 minutes, and looks at the **newest** push run of the deploy workflow on the default branch (commits whose title starts with a ticket id):
+
+- running, or succeeded on the first try: nothing.
+- failed on the first try: the failed jobs are started again once (`rerun-failed-jobs`), silently.
+- succeeded on a later try: one comment on the ticket, `Deploy check (\`abc1234\`) … the change is live`.
+- failed again: the ticket goes to **Needs Human**, also when it was Done, with a comment that the change is merged but not live, the failed job and step, and a link to the run. No third try.
+- a newer commit on `main` that is deployed or deploying: nothing is started or reported for the older one (starting it again could put old code over new). A cancelled run is ignored.
+
+Each report has the comment marker `Deploy check (\`abc1234\`)`, so nothing is reported twice; the number of the run attempt makes sure nothing is started twice. Starting a run again needs the **Actions: write** permission for the factory app on the app repos. Tests are not skipped or loosened. The daily health check also counts a failed latest deploy check on `main` as broken. Test: `bash agents/deploy/test.sh`.
+
 ## Revert PRs are never merged automatically
 
 The PR has the labels `agent-built` and `deploy-revert`. The reviewer doesn't treat it as a factory PR (never auto-merge, no fix rounds), a failed check doesn't start a re-review, and the update job doesn't send its merge conflicts to the builder. Koen decides: merge it, or comment `approve` on the revert ticket ([Linear comment commands](linear-commands.md)), or close it if the numbers are fine.
