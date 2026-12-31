@@ -28,6 +28,7 @@ CU
 cat > "$tmp/bin/claude" <<'CL'
 #!/usr/bin/env bash
 cat > "$PROMPT_LOG"
+echo "$*" > "$PROMPT_LOG.args"
 grep -oE '/[^ ]*image-[0-9]+\.png' "$PROMPT_LOG" | while read -r f; do [ -s "$f" ] && echo "$f" >> "$PROMPT_LOG.seen"; done
 printf '%s\n' "$CLAUDE_ANSWER"
 CL
@@ -91,6 +92,14 @@ check "images: no failure exit" 0 "$(count '^exit' "$tmp/out.txt")"
 check "images: key not in the prompt" 0 "$(count 'lin_api_x' "$PROMPT_LOG")"
 ISSUE_TITLE="backpack: broken" ISSUE_DESCRIPTION='![c](https://uploads.linear.app/o/x/broken.png)' ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
 check "only a failed image: continues with the text" 1 "$(count issueUpdate "$CURL_LOG")"
+
+ISSUE_TITLE="backpack: tricky" ISSUE_DESCRIPTION='![a](https://uploads.linear.app:443@evil.com/x.png) ![b](https://uploads.linear.app@evil.com/y.png)' ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
+check "userinfo URLs: nothing downloaded, no key sent" 0 "$(count 'download' "$CURL_LOG")"
+check "userinfo URLs: the run continues" 1 "$(count issueUpdate "$CURL_LOG")"
+ISSUE_TITLE="backpack: plain" ISSUE_DESCRIPTION="no images" ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
+check "no images: claude gets no --allowedTools" 0 "$(count 'allowedTools' "$PROMPT_LOG.args")"
+ISSUE_TITLE="backpack: see the screenshot" ISSUE_DESCRIPTION="$IMG" ISSUE_PROJECT="" CLAUDE_ANSWER="$READY" run
+check "images: claude gets Read only" 1 "$(count 'allowedTools Read' "$PROMPT_LOG.args")"
 
 ISSUE_TITLE="Show the weight" ISSUE_DESCRIPTION="Original note from Koen (x)" ISSUE_PROJECT="Backpack" CLAUDE_ANSWER="$READY" run
 check "already rewritten: nothing happens" 0 "$(count 'issueUpdate' "$CURL_LOG")"

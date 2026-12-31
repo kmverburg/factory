@@ -21,8 +21,12 @@ imgdir=$(mktemp -d); trap 'rm -rf "$imgdir"' EXIT
 IMAGE_LIST=""; n=0
 while IFS= read -r url; do
   [ -n "$url" ] && [ "$n" -lt 5 ] || continue
-  f="$imgdir/image-$((n + 1))"; host=$(sed -E 's|^https://([^/:]+).*|\1|' <<<"$url")
-  if [ "$host" = uploads.linear.app ]; then
+  f="$imgdir/image-$((n + 1))"
+  # No userinfo: the authority (up to the first slash after https://) must not contain '@'.
+  authority=${url#https://}; authority=${authority%%/*}
+  if [[ "$authority" == *@* ]]; then echo "::warning::An image link in $IDENTIFIER has a login in its address; skipped"; continue; fi
+  # Only a URL that starts with exactly this (literal slash after the host: no port, no userinfo) gets the key.
+  if [[ "$url" == https://uploads.linear.app/* ]]; then
     curl -sS --fail --max-time 30 --max-redirs 0 --max-filesize 10000000 -H "Authorization: $LINEAR_API_KEY" -o "$f" "$url" 2>/dev/null || { echo "::warning::Could not download an image in $IDENTIFIER; continuing with the text"; rm -f "$f"; continue; }
   else
     curl -sS --fail --max-time 30 --proto '=https' --max-filesize 10000000 -o "$f" "$url" 2>/dev/null || { echo "::warning::Could not download an image in $IDENTIFIER; continuing with the text"; rm -f "$f"; continue; }
@@ -43,7 +47,11 @@ print(re.sub(r"\{\{([A-Z]+)\}\}", lambda m: v.get(m.group(1), ""), open(sys.argv
 
 # Claude never sees the Linear key.
 if [ -n "$WRITER_CLAUDE" ]; then answer=$(env -u LINEAR_API_KEY bash -c "$WRITER_CLAUDE" <<<"$prompt") || answer=""
-else answer=$(USAGE_TICKET=$IDENTIFIER usage_run issue-writer env -u LINEAR_API_KEY claude -p --max-turns $((3 + n)) ${n:+--allowedTools Read --add-dir "$imgdir"} <<<"$prompt" 2>/dev/null) || answer=""; fi
+else
+  claude_args=(-p --max-turns $((3 + n)))
+  if [ "$n" -gt 0 ]; then claude_args+=(--allowedTools Read --add-dir "$imgdir"); fi
+  answer=$(USAGE_TICKET=$IDENTIFIER usage_run issue-writer env -u LINEAR_API_KEY claude "${claude_args[@]}" <<<"$prompt" 2>/dev/null) || answer=""
+fi
 # Take the JSON object out of the answer, even when it is wrapped in a code fence.
 result=$(printf '%s\n' "$answer" | sed '/^```/d' | jq -c -s 'try (map(select(type == "object"))[0]) // empty' 2>/dev/null) || result=""
 if [ -z "$result" ]; then result=$(printf '%s' "$answer" | python3 -c '
