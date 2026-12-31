@@ -84,7 +84,9 @@ case "$url" in
       *viewer*) echo '{"data":{"viewer":{"id":"u"}}}' ;;
       *"projects(first"*)
         HL=',{"id":"l-health","name":"factory:health","parent":null}'; [ -z "$NO_HEALTH_LABEL" ] || HL=""
-        echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-todo","name":"Todo","type":"unstarted"},{"id":"s-done","name":"Done","type":"completed"}]},"labels":{"nodes":[{"id":"o-agent","name":"Agent","parent":{"name":"Origin"}}'"$HL"']}}]}}]}}}' ;;
+        echo '{"data":{"projects":{"nodes":[{"id":"p1","name":"Factory","teams":{"nodes":[{"id":"t1","states":{"nodes":[{"id":"s-todo","name":"Todo","type":"unstarted"},{"id":"s-done","name":"Done","type":"completed"},{"id":"s-needs","name":"Needs Human","type":"started"},{"id":"s-ready","name":"Agent Ready","type":"unstarted"}]},"labels":{"nodes":[{"id":"o-agent","name":"Agent","parent":{"name":"Origin"}}'"$HL"']}}]}}]}}}' ;;
+      *"users(first: 1"*) echo '{"data":{"users":{"nodes":[{"id":"koen"}]}}}' ;;
+      *'issue(id: $id) { id identifier title'*) echo '{"data":{"issue":{"id":"i77","identifier":"KV-77","state":{"name":"Todo","type":"unstarted"},"team":{"states":{"nodes":[{"id":"s-todo","name":"Todo"},{"id":"s-ready","name":"Agent Ready"}]}}}}}' ;;
       *issueLabelCreate*) echo '{"data":{"issueLabelCreate":{"issueLabel":{"id":"l-new"}}}}' ;;
       *"issues(first: 1"*) echo '{"data":{"issues":{"nodes":[{"id":"i1"}]}}}' ;;
       *"issues(first: 250"*) echo "${OPEN_ISSUES:-$EMPTY}" ;;
@@ -322,7 +324,7 @@ check "unknown: no new ticket" 0 "$(mutations issueCreate)"
 # Closed in the last 14 days: reopened instead of a new ticket; older: a new ticket.
 CLOSED=$(ticket completed 2025-12-28T10:00:00Z Backpack "")
 OPEN_ISSUES=$CLOSED AUTO_MERGE=false run
-check "reopen: failing again within 14 days reopens the ticket" 1 "$(fcount '"s": "s-todo"')"
+check "reopen: failing again within 14 days reopens the ticket (a Koen problem: Needs Human)" 1 "$(fcount '"s": "s-needs"')"
 check "reopen: no new ticket for that problem" 1 "$(mutations issueCreate)"
 check "reopen: says so in a comment" 1 "$(count 'commentCreate' "$CURL_LOG")"
 OLD=$(ticket completed 2025-12-01T10:00:00Z Backpack "")
@@ -442,4 +444,49 @@ for v in "$LINEAR_API_KEY" "$CLAUDE_CODE_OAUTH_TOKEN" "$CLOUDFLARE_API_TOKEN" "$
 done
 check "secrets: no value appears in output or in the recorded requests" 0 "$secrets_found"
 
+# KV-176: health tickets start by themselves (builder problems) or go to Koen (the rest).
+export SCHEDULE_DIR="$tmp/wf"   # the scheduled workflows again (an earlier test emptied it)
+rm_ready() { fcount '"s": "s-ready"'; }
+# Koen route: a Needs Human ticket for Koen with numbered steps, never started.
+AUTO_MERGE=false run
+check "who: a problem only Koen can fix is created in Needs Human" 2 "$(fcount '"stateId": "s-needs"')"
+check "who: ... assigned to Koen" 2 "$(fcount '"assigneeId": "koen"')"
+check "who: ... with numbered steps" 2 "$(count '## Steps' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/2/')"
+check "who: ... and never moved to Agent Ready" 0 "$(rm_ready)"
+# Builder route: created in Todo, then moved to Agent Ready, not assigned.
+RUNS_DAILY=$(runs failure@2026-01-02T05:00:10Z failure@2026-01-01T05:00:10Z success@2025-12-31T05:00:10Z) sched
+check "builder: one ticket for the failing scheduled workflow" 1 "$(mutations issueCreate)"
+check "builder: created in Todo" 1 "$(fcount '"stateId": "s-todo"')"
+check "builder: not assigned" 0 "$(fcount '"assigneeId"')"
+check "builder: moved to Agent Ready" 1 "$(rm_ready)"
+check "builder: the ticket records the automatic start" 1 "$(count 'Auto-start: 2026-01-02' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/1/')"
+# Daily limit: at most 2 starts a day. Four failing builder problems: 2 start, 2 wait.
+BAD=$(runs failure@2026-01-02T05:00:10Z failure@2026-01-01T05:00:10Z success@2025-12-31T05:00:10Z)
+RUNS_DAILY=$BAD RUNS_FREQ=$(runs failure@2026-01-02T11:45:00Z failure@2026-01-02T11:30:00Z success@2026-01-02T11:15:00Z) RUNS_WEEKLY=$(runs failure@2025-12-29T07:00:10Z failure@2025-12-22T07:00:10Z success@2025-12-15T07:00:10Z) sched
+check "limit: three builder problems create three tickets" 3 "$(mutations issueCreate)"
+check "limit: only 2 start" 2 "$(rm_ready)"
+check "limit: the third waits" 1 "$(count 'Auto-start: waiting' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/1/')"
+check "limit: says so" 1 "$(count 'waits for a free start' "$tmp/out.txt")"
+# The cap counts starts of earlier runs today, and a waiting ticket starts on a later day.
+STARTED=$(jq -nc '{data:{issues:{nodes:[range(2) | {id:"x\(.)",identifier:"KV-\(60+.)",state:{name:"Agent Ready",type:"unstarted"},labels:{nodes:[]},description:"Health check: `other-\(.)`\nAuto-start: 2026-01-02"}]}}}')
+OPEN_ISSUES=$STARTED RUNS_DAILY=$BAD sched
+check "limit: starts earlier today count" 0 "$(rm_ready)"
+WAITING=$(jq -nc '{data:{issues:{nodes:[{id:"u9",identifier:"KV-50",state:{name:"Todo",type:"unstarted"},labels:{nodes:[{name:"factory:health"}]},description:"Health check: `scheduled-daily`\nHealth status: failing (checked 2026-01-01)\nAuto-start: waiting"}]}}}')
+OPEN_ISSUES=$WAITING RUNS_DAILY=$BAD sched
+check "limit: a waiting ticket starts when a start is free" 1 "$(rm_ready)"
+check "limit: ... and is marked with the day" 1 "$(count 'Auto-start: 2026-01-02' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/1/')"
+check "limit: ... without a new ticket" 0 "$(mutations issueCreate)"
+OPEN_ISSUES=$STARTED sched --dry-run >/dev/null
+# 14 days: failing again after the merged, started fix goes to Needs Human with both attempts.
+AGAIN=$(jq -nc '{data:{issues:{nodes:[{id:"u9",identifier:"KV-50",completedAt:"2025-12-28T10:00:00Z",state:{name:"Done",type:"completed"},labels:{nodes:[{name:"factory:health"}]},attachments:{nodes:[{url:"https://github.com/o/factory/pull/12"}]},description:"Health check: `scheduled-daily`\nHealth status: failing (checked 2025-12-20)\nAuto-start: 2025-12-20"}]}}}')
+GITHUB_REPOSITORY=o/factory GITHUB_RUN_ID=555 OPEN_ISSUES=$AGAIN RUNS_DAILY=$BAD sched
+check "again: no new ticket and no second automatic start" 0 "$(($(mutations issueCreate) + $(rm_ready)))"
+check "again: the ticket goes to Needs Human" 1 "$(fcount '"s": "s-needs"')"
+check "again: assigned to Koen" 1 "$(fcount '"assigneeId": "koen"|"a": "koen"')"
+check "again: links the first attempt's pull request" 1 "$(count 'Attempt 1: KV-50.*pull/12' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/1/')"
+check "again: links the second attempt (this run)" 1 "$(count 'Attempt 2: the failing check: https://github.com/o/factory/actions/runs/555' "$CURL_LOG" | sed 's/^[1-9][0-9]*$/1/')"
+# Closed long ago: a new problem, a new automatic start.
+LONG=$(jq -c '.data.issues.nodes[0].completedAt = "2025-12-01T10:00:00Z"' <<<"$AGAIN" | jq -c '{data:{issues:{nodes:.data.issues.nodes}}}')
+OPEN_ISSUES=$LONG RUNS_DAILY=$BAD sched
+check "again: after 14 days it is a new ticket that starts" 2 "$(($(mutations issueCreate) + $(rm_ready)))"
 exit "$fail"

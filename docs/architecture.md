@@ -100,7 +100,7 @@ flowchart TB
   inf -. secrets .-> RELAY
 ```
 
-**Inputs.** Tickets come from Koen (a ticket or a rough note in Triage, which the issue writer rewrites), from Claude in chat, and from the factory itself: the reviewer's follow-ups, the log scout ([README](../README.md#log-scout)), the daily health check and secret scan ([health check](health-check.md), [secret scan](secret-scan.md)), deploy watching ([deploy watch](deploy-watch.md)), the weekly dependency check ([dependency updates](dependency-updates.md)), the caller sync (README, "How caller changes reach the app repos") and the new app workflow ([new app](new-app.md)), which a ticket labelled New app starts. Koen also starts the Access workflow by hand: it puts the standard login policy on the apps and makes public routes (Foreman's usage and ticket-record ingest) bypass the login ([new app](new-app.md#public-routes)), and the daily ticket insights ([insights](insights.md)), which send a record per ticket to Foreman, and the Usage backfill workflow, which sends the usage records stored as run artifacts to Foreman once ([usage](usage.md#sending-the-history-the-usage-backfill-workflow)). Everything the factory creates goes through the issue writer ([issue writer](issue-writer.md)), which sets labels, status and dedup. Agent-made tickets never start Agent Ready on their own except where the dependency check says so.
+**Inputs.** Tickets come from Koen (a ticket or a rough note in Triage, which the issue writer rewrites), from Claude in chat, and from the factory itself: the reviewer's follow-ups, the log scout ([README](../README.md#log-scout)), the daily health check and secret scan ([health check](health-check.md), [secret scan](secret-scan.md)), deploy watching ([deploy watch](deploy-watch.md)), the weekly dependency check ([dependency updates](dependency-updates.md)), the caller sync (README, "How caller changes reach the app repos") and the new app workflow ([new app](new-app.md)), which a ticket labelled New app starts. Koen also starts the Access workflow by hand: it puts the standard login policy on the apps and makes public routes (Foreman's usage and ticket-record ingest) bypass the login ([new app](new-app.md#public-routes)), and the daily ticket insights ([insights](insights.md)), which send a record per ticket to Foreman, and the Usage backfill workflow, which sends the usage records stored as run artifacts to Foreman once ([usage](usage.md#sending-the-history-the-usage-backfill-workflow)). Everything the factory creates goes through the issue writer ([issue writer](issue-writer.md)), which sets labels, status and dedup. Agent-made tickets never start Agent Ready on their own except where the dependency check and the health check (for problems the builder can fix) say so.
 
 **The relay** is a Cloudflare Worker that Linear calls with a webhook (`relay/`). It starts a build in the right app repo when a ticket moves to Agent Ready, releases Blocked tickets when their blockers are done (a ticket in a project the relay doesn't know yet waits, checked again by a 5-minute cron trigger), gives new tickets an Origin label (and sends rough notes to the issue writer), and handles Linear comment commands: `approve`, change requests and answers to the builder's questions ([Linear commands](linear-commands.md)).
 
@@ -120,9 +120,10 @@ stateDiagram-v2
   state "Needs Human" as NeedsHuman
   [*] --> Triage: created by a person, the scout or the issue writer
   [*] --> Todo: created by the factory (follow-up, health, deps)
+  [*] --> NeedsHuman: health problem only Koen can fix
   [*] --> Blocked: waiting for a manual ticket
   Triage --> AgentReady: Koen moves it
-  Todo --> AgentReady: Koen moves it
+  Todo --> AgentReady: Koen moves it, or the health and dependency checks for what the builder can fix
   Blocked --> AgentReady: blockers done and Auto-start
   Blocked --> Todo: blockers done, no Auto-start
   AgentReady --> AgentWorking: relay starts the builder

@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2016,SC2034
 # The checks of the daily factory health check, sourced by health.sh (docs/health-check.md).
-# Each check collects problems with `problem` and ends with `finish ID TITLE FIX`, which records one result line
-# in $RESULTS: {id, title, ok, message, fix}. A check that can't run because something it depends on is already
+# Each check collects problems with `problem` and ends with `finish ID TITLE FIX [WHO]`, which records one result line
+# in $RESULTS: {id, title, ok, message, fix, fixer}. WHO says who can fix it: "builder" (a change in the repo: code, config,
+# workflow; the ticket starts by itself) or "koen" (default: a secret, an account, a Cloudflare, GitHub or Linear setting). A check that can't run because something it depends on is already
 # reported (a missing token) calls `skip`, so one root cause makes one ticket, not ten.
 # No check ever prints or logs a secret: tokens only reach curl through stdin, and messages hold status codes only.
 
@@ -10,11 +11,11 @@
 PROBLEMS=()
 CHECK_LEVEL=broken
 problem() { PROBLEMS+=("$1"); }
-finish() { # $1 = id, $2 = title, $3 = how to fix
+finish() { # $1 = id, $2 = title, $3 = how to fix, $4 = who can fix it: builder | koen (default)
   if [ "${#PROBLEMS[@]}" -eq 0 ]; then
     jq -nc --arg id "$1" --arg t "$2" --arg l "$CHECK_LEVEL" '{id: $id, title: $t, level: $l, ok: true}' >> "$RESULTS"
   else
-    jq -nc --arg id "$1" --arg t "$2" --arg f "$3" --arg l "$CHECK_LEVEL" --arg m "$(printf -- '- %s\n' "${PROBLEMS[@]}")" '{id: $id, title: $t, level: $l, ok: false, message: $m, fix: $f}' >> "$RESULTS"
+    jq -nc --arg id "$1" --arg t "$2" --arg f "$3" --arg w "${4:-koen}" --arg l "$CHECK_LEVEL" --arg m "$(printf -- '- %s\n' "${PROBLEMS[@]}")" '{id: $id, title: $t, level: $l, ok: false, message: $m, fix: $f, fixer: $w}' >> "$RESULTS"
   fi
   PROBLEMS=(); CHECK_LEVEL=broken
 }
@@ -293,7 +294,7 @@ check_access_settings() {
   fi
   local title; title="$(tr '[:lower:]' '[:upper:]' <<<"${name:0:1}")${name:1}'s API answers 503 because Access isn't configured"
   finish "access-settings-${name}" "$title" \
-    "Set \`ACCESS_TEAM_DOMAIN = \"$team\"\` and \`ACCESS_AUD = \"$aud\"\` in \`[vars]\` of \`wrangler.toml\` in $repo (a PR; docs/new-app.md, Repair path). Running the new app workflow for the app's New app ticket again opens it."
+    "Set \`ACCESS_TEAM_DOMAIN = \"$team\"\` and \`ACCESS_AUD = \"$aud\"\` in \`[vars]\` of \`wrangler.toml\` in $repo (a PR; docs/new-app.md, Repair path). Running the new app workflow for the app's New app ticket again opens it." builder
 }
 
 # ---------- Foreman ----------
@@ -406,7 +407,7 @@ check_linear_queries() {
     [ "$n" -ge 8 ] || problem "Only $n queries were found in the sources (expected at least 8): the extraction in \`extract_queries\` no longer matches how the queries are written."
   fi
   finish linear-queries "Linear queries fail against the real API" \
-    "A query the relay or an agent sends is rejected by Linear (too complex, renamed field, missing permission). Fix the query in \`relay/src/index.ts\` or \`agents/lib/linear.sh\`, like KOE-32 did."
+    "A query the relay or an agent sends is rejected by Linear (too complex, renamed field, missing permission). Fix the query in \`relay/src/index.ts\` or \`agents/lib/linear.sh\`, like KOE-32 did." builder
 }
 
 # ---------- Scheduled workflows ----------
@@ -495,7 +496,7 @@ check_scheduled_workflow() {
     fi
   fi
   finish "scheduled-${file%.yml}" "$title" \
-    "Open the run, read the failing step's log and fix the cause (or re-enable the schedule under Actions → $name if GitHub paused it). Never fixed by this check: it only reports."
+    "Open the run, read the failing step's log and fix the cause (or re-enable the schedule under Actions → $name if GitHub paused it). Never fixed by this check: it only reports." builder
 }
 
 check_scheduled_workflows() {
