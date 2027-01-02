@@ -26,6 +26,22 @@ done
 check "masking: email replaced" 1 "$(jq '[.[] | select(.sample.message | contains("[email]"))] | length > 0 | if . then 1 else 0 end' <<<"$groups")"
 check "masking: bearer token replaced" 1 "$(jq '[.[] | select(.sample.message | contains("[token]"))] | length | if . > 0 then 1 else 0 end' <<<"$groups")"
 
+# One request, several log lines: the request-only line ("GET https://...") is not a finding of its own.
+rg=$(bash "$here/group.sh" < "$here/fixtures/request-events.json")
+check "request: groups are real errors + one request without a real error + one without request id" 5 "$(jq length <<<"$rg")"
+check "request: real error keeps its message as title" 1 "$(jq '[.[] | select(.message | startswith("D1_ERROR: duplicate column"))] | length' <<<"$rg")"
+check "request: request line with a real error gets no ticket" 0 "$(jq '[.[] | select(.message == "GET https://reader.example.org/api/feeds")] | length' <<<"$rg")"
+check "request: request that failed alone is still reported once" 1 "$(jq '[.[] | select(.message == "GET https://reader.example.org/api/items")] | length' <<<"$rg")"
+check "request: failed alone counts once" 1 "$(jq '.[] | select(.message == "GET https://reader.example.org/api/items") | .count' <<<"$rg")"
+check "request: failure details (outcome, status)" "outcome: exception, status: 503" "$(jq -r '.[] | select(.message == "GET https://reader.example.org/api/items") | .sample.details' <<<"$rg")"
+check "request: two different errors in one request are both kept" 2 "$(jq '[.[] | select(.message | test("failure in request three"))] | length' <<<"$rg")"
+check "request: without request id today's behaviour" 1 "$(jq '[.[] | select(.message == "GET https://reader.example.org/api/norid")] | length' <<<"$rg")"
+check "request: masking" 0 "$(jq '[.[] | select(tostring | contains("jane@"))] | length' <<<"$rg")"
+only=$(jq -c '[.[] | select(."$metadata".error != null)]' "$here/fixtures/request-events.json" | bash "$here/group.sh")
+check "request: real-error signature is the same without the request line" \
+  "$(jq -c '[.[] | select(.message | startswith("D1_ERROR")) | .signature]' <<<"$only")" \
+  "$(jq -c '[.[] | select(.message | startswith("D1_ERROR")) | .signature]' <<<"$rg")"
+
 # Deduplication: an open ticket holding a signature absorbs that group.
 sig=$(jq -r '.[0].signature' <<<"$groups")
 open=$(jq -nc --arg s "$sig" '[{id: "u1", identifier: "KOE-1", description: ("text\n\nSignature: `" + $s + "`")}, {id: "u2", identifier: "KOE-2", description: "other"}]')
