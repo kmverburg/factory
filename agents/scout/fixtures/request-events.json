@@ -1,0 +1,105 @@
+[
+ {
+  "timestamp": 1767119104000,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r1",
+   "message": "GET https://reader.example.org/api/feeds"
+  },
+  "$workers": {
+   "requestId": "r1",
+   "outcome": "exception",
+   "event": {
+    "response": {
+     "status": 500
+    }
+   }
+  }
+ },
+ {
+  "timestamp": 1767119104001,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r1",
+   "error": "D1_ERROR: duplicate column name: first_failed: SQLITE_ERROR for jane@example.com"
+  },
+  "$workers": {
+   "requestId": "r1",
+   "outcome": "exception"
+  }
+ },
+ {
+  "timestamp": 1767119104002,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r2",
+   "message": "GET https://reader.example.org/api/items"
+  },
+  "$workers": {
+   "requestId": "r2",
+   "outcome": "exception",
+   "event": {
+    "response": {
+     "status": 503
+    }
+   }
+  }
+ },
+ {
+  "timestamp": 1767119104003,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r2",
+   "message": "GET https://reader.example.org/api/items"
+  },
+  "$workers": {
+   "requestId": "r2",
+   "outcome": "exception",
+   "event": {
+    "response": {
+     "status": 503
+    }
+   }
+  }
+ },
+ {
+  "timestamp": 1767119104004,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r3",
+   "message": "GET https://reader.example.org/api/a"
+  }
+ },
+ {
+  "timestamp": 1767119104005,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r3",
+   "message": "First failure in request three"
+  }
+ },
+ {
+  "timestamp": 1767119104006,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "r3",
+   "message": "Second failure in request three"
+  }
+ },
+ {
+  "timestamp": 1767119104007,
+  "$metadata": {
+   "level": "error",
+   "service": "reader",
+   "requestId": "",
+   "message": "GET https://reader.example.org/api/norid"
+  }
+ }
+]
